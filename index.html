@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Wayfare UK</title>
+<meta name="claude:search" content="Wayfare UK is a journey planner for London and the rest of the UK. You set a start and destination on a map and compare walking, cycling, hire bikes, Tube, bus, train, taxi and driving, alone or combined, each with a time, price and rating out of 10. It has filters, a build-your-own route, line status with an avoid switch, train ticket comparison links and a follow mode that replans. White page with airport-sign yellow. Also called a route planner, transit app or trip planner.">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Compare every way to get there: time, price and disruption.">
+<meta name="theme-color" content="#ffd60a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wayfare">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="app">
+  <section id="mapbox" aria-label="Map">
+    <div id="map"></div>
+    <div id="maptools">
+      <button id="locate" type="button" aria-label="Use my location"></button>
+      <button id="grow" type="button" aria-label="Make the map bigger" aria-pressed="false"></button>
+    </div>
+    <p id="maphint" hidden></p>
+  </section>
+  <section id="panel">
+    <header>
+      <h1>Wayfare UK</h1>
+      <p id="net" role="status"></p>
+    </header>
+    <div id="view" aria-live="off"></div>
+  </section>
+  <nav id="tabs" aria-label="Sections"></nav>
+</main>
+<div id="toast" role="status" hidden></div>
+<script src="vendor/leaflet.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/live.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

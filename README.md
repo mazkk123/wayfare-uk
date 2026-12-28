@@ -1,1 +1,11 @@
-# wayfare-uk
+# Wayfare UK
+Installable journey planner. Plain HTML, CSS and JavaScript: no build step, no keys.
+
+**Live app:** https://mazkk123.github.io/wayfare-uk/ (GitHub Pages, from `main`). On iPhone open it in Safari, tap Share, then Add to Home Screen.
+
+**Run locally:** `npx serve .` **Test:** `node test/engine.test.js`
+
+- `js/engine.js` offline planner, fares (`PRICES` at the top), ratings. `js/live.js` live services. `js/app.js` interface.
+- `tools/build-tube.sh` refreshes the saved Tube network. Bump `V` in `sw.js` after changing files.
+
+Sources: TfL Open Data, Transitous, routing.openstreetmap.de, OpenStreetMap (ODbL), uk-railway-stations (ODbL). The timetable, routing and map tile servers are free community services for light, non-commercial use: move to paid equivalents before launching to the public.
