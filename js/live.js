@@ -39,6 +39,8 @@
       return p && { lat: p.lat, lon: p.lon, severity: d.severity || '', category: d.category || '', text: text(d.location), detail: text(d.currentUpdate || d.comments), closed: /clos/i.test((d.comments || '') + (d.currentUpdate || '')) };
     }).filter(Boolean);
   }
+  const arrivals = line => get(`${TFL}/Line/${line}/Arrivals`, 12000);
+  const lineStops = async line => (await get(`${TFL}/Line/${line}/StopPoints`)).map(s => ({ ids: [s.id, s.naptanId, s.stationNaptan, s.parentId].filter(Boolean), name: clean(s.commonName), lat: s.lat, lon: s.lon }));
   async function docks(p, field) {
     const r = await get(`${TFL}/BikePoint?${qs({ lat: p.lat, lon: p.lon, radius: 700 })}`);
     return (r.places || []).map(x => ({ name: x.commonName, lat: x.lat, lon: x.lon, n: +((x.additionalProperties.find(k => k.key === field) || {}).value || 0) }))
@@ -61,10 +63,13 @@
       return {
         mode, from, to, mins: l.duration, dep: E.fromUk(l.departureTime), arr: E.fromUk(l.arrivalTime), path, alerts,
         km: path.slice(1).reduce((t, p, k) => t + E.km({ lat: path[k][0], lon: path[k][1] }, { lat: p[0], lon: p[1] }), 0),
-        line: isLine || mode === 'train' ? id : undefined,
+        line: isLine || mode === 'train' ? id : undefined, route: id,
         lineName: mode === 'bus' ? 'Bus ' + (opt.name || '') : NAMES[mode] || (mode === 'tube' && opt.name ? opt.name.replace(/( line)?$/i, ' line') : opt.name) || '',
         towards: ((opt.directions || [])[0] || '').replace(/ Underground Station/, ''), platform: F.platformName || F.stopLetter || '',
-        stops: (l.path.stopPoints || []).map(s => clean(s.name)), summary: (l.instruction || {}).summary,
+        stops: (l.path.stopPoints || []).map(s => clean(s.name)),
+        // Boarding stop, each stop on the way, then where you get off.
+        halts: mode === 'walk' || mode === 'cycle' ? undefined : [{ name: clean(F.commonName), ids: [F.naptanId, F.individualStopId].filter(Boolean), lat: F.lat, lon: F.lon }, ...(l.path.stopPoints || []).slice(0, -1).map(s => ({ name: clean(s.name), ids: s.id ? [s.id] : [] })), { name: clean(T.commonName), ids: [T.naptanId, T.individualStopId].filter(Boolean), lat: T.lat, lon: T.lon }],
+        summary: (l.instruction || {}).summary,
         steps: ((l.instruction || {}).steps || []).map(s => text(`${s.descriptionHeading || ''} ${s.description || ''}`)).filter(Boolean)
       };
     });
@@ -106,6 +111,7 @@
         mode, line, from: P(l.from), to: P(l.to), mins: Math.round(l.duration / 60), dep: new Date(l.startTime), arr: new Date(l.endTime), path, alerts, cancelled: !!l.cancelled, alertLevel: late > 4 ? 1 : 0,
         km: path.slice(1).reduce((t, p, k) => t + E.km({ lat: path[k][0], lon: path[k][1] }, { lat: p[0], lon: p[1] }), 0),
         lineName: mode === 'bus' ? 'Bus ' + short : mode === 'train' ? agency || short || 'Train' : mode === 'tram' ? (E.inLondon(l.from) ? 'London Tram' : 'Tram ' + short) : NAMES[mode] || (mode === 'tube' ? short.replace(/( line)?$/i, ' line') : short), towards: l.headsign || '', platform: l.from.track ? 'Platform ' + l.from.track : '',
+        halts: mode === 'walk' || mode === 'cycle' || mode === 'drive' ? undefined : [l.from, ...(l.intermediateStops || []), l.to].map((s, k, x) => ({ name: s.name === 'START' ? a.name : s.name === 'END' ? b.name : clean(s.name), ids: [], lat: s.lat, lon: s.lon, at: +new Date(k === x.length - 1 ? l.endTime : k ? s.arrival || s.departure : l.startTime) })),
         stops: (l.intermediateStops || []).map(s => s.name).concat(l.to.name === 'END' ? [] : l.to.name),
         steps: (l.steps || []).filter(s => s.streetName).map(s => s.streetName).filter((s, k, x) => s !== x[k - 1])
       };
@@ -174,5 +180,5 @@
     return { routes, failed: done.filter(x => x.status === 'rejected').length, total: jobs.length };
   }
 
-  root.Live = { status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
+  root.Live = { arrivals, lineStops, status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
 })(typeof window === 'undefined' ? globalThis : window);

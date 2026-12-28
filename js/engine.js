@@ -169,7 +169,7 @@
         if (d > .02) out.push(directLeg('walk', P, A));
       }
       out.push(leg(L.mode, A, B, mins, 0, {
-        line: r.ln, lineName: L.name, color: L.color, stops: r.ids.slice(1).map(x => net.st[x].name), wait: i ? 5 : 4,
+        line: r.ln, lineName: L.name, color: L.color, stops: r.ids.slice(1).map(x => net.st[x].name), wait: i ? 5 : 4, route: r.ln, halts: r.ids.map(x => ({ name: net.st[x].name, ids: [x], lat: net.st[x].lat, lon: net.st[x].lon })),
         path: r.ids.map(x => [net.st[x].lat, net.st[x].lon])
       }));
       const lg = out[out.length - 1];

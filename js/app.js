@@ -165,7 +165,7 @@ function card(r, i) {
   return `<button type="button" class="route" data-a="open" data-i="${i}"><span class="top"><span class="score ${r.rating < 4 ? 'low' : ''}" aria-label="Rated ${r.rating} out of 10">${r.rating.toFixed(1)}</span>
   <span>${r.tags.length ? `<span class="tags">${r.tags.map(t => `<span>${t}</span>`).join('')}</span><br>` : ''}<b class="t">${dur(r.mins)}</b><small>${time(r.dep)} to ${time(r.arr)}${r.tooLate ? ', already gone' : ''}</small></span>
   <span class="p">${cost(r)}<small>${r.changes ? r.changes + (r.changes > 1 ? ' changes' : ' change') : dist(r.km)}</small></span></span>
-  ${bar(r)}<small style="margin-top:6px">${esc(how(r))}${r.src === 'offline' ? ', estimated' : ''}</small>${warn(r)}</button>`;
+  ${bar(r)}<small style="margin-top:6px">${esc(how(r))}${r.src === 'offline' ? ', estimated' : r.source === 'National timetables' ? ', by timetable' : ''}</small>${warn(r)}</button>`;
 }
 const PRI = { fastest: 'Fastest', balanced: 'Balanced', cheapest: 'Cheapest', easiest: 'Easiest' };
 const rng = (id, label, min, max, step, val, out) => `<label class="range"><span>${label}</span><b id="${id}-out">${out}</b><input type="range" id="${id}" data-r="${id}" min="${min}" max="${max}" step="${step}" value="${val}"></label>`;
@@ -186,7 +186,7 @@ function vPlan() {
   ${S.list.map(card).join('')}
   ${S.list.length ? '' : `<div class="pad"><p class="note">${S.busy ? 'Working out your routes…' : esc(S.msg || (S.hidden ? 'No route fits your filters.' : 'Pick a start, a destination and at least one way to travel.'))}</p></div>`}
   ${S.hidden ? `<p class="pad soft">${S.hidden} more ${S.hidden > 1 ? 'routes are' : 'route is'} hidden by your filters. ${btn('reset', 'Clear filters')}</p>` : ''}
-  <p class="pad soft">${S.live ? 'Times come from live services where available; anything marked estimated does not. ' : 'Times are estimates from the saved network, not a timetable. Buses appear once live services answer. '}Prices are for one adult.</p>`;
+  <p class="pad soft">${S.live ? 'TfL times are live. Trains and buses outside London follow the timetable, so check for delays before you go. ' : 'Times are estimates from the saved network, not a timetable. Buses appear once live services answer. '}Prices are for one adult.</p>`;
 }
 function legRow(l, i, r) {
   const c = colour(l), T = S.trip, n = T ? T.leg : -1, stops = l.stops || [], steps = l.steps || [];
@@ -314,46 +314,124 @@ function vPrices() {
 function vTrip() {
   const T = S.trip, r = T.route, l = r.legs[Math.min(T.leg, r.legs.length - 1)], done = T.leg >= r.legs.length;
   const left = done ? 0 : remaining();
+  if (!done && Track.rides(l)) return vRide(T, r, l, left);
   return `<div class="sign">${done ? '<h2>You have arrived</h2>' : `<div class="head"><div><p style="font-weight:600">${l.mode === 'walk' ? 'Walk' : MODE[l.mode] === 'Tube' ? 'Take the ' + esc(l.lineName) : esc(l.lineName || MODE[l.mode])} to</p><h2 style="font-size:27px">${esc(l.to.name)}</h2><p>${l.towards ? 'Towards ' + esc(l.towards) + '. ' : ''}${(l.stops || []).length ? l.stops.length + ' stops, ' : ''}${dur(l.mins)}</p></div><div style="text-align:right"><p class="figure" style="font-size:30px">${dur(left)}</p><p>arrive ${time(Date.now() + left * 6e4)}</p></div></div>`}</div>
-  <div class="pad stack">${T.offer ? `<div class="note sign"><h3>${esc(T.offer.why)}</h3><p style="margin-top:4px">New route from ${T.offer.gps ? 'where you are' : esc(T.offer.at)}: ${dur(T.offer.route.mins)}, ${cost(T.offer.route)}, by ${esc(how(T.offer.route))}. Your current route has about ${dur(left)} left.</p><div class="acts">${btn('take', 'Switch to it', 'btn dark')}${btn('keep', 'Keep mine')}</div></div>` : ''}
-  ${T.news ? `<p class="note bad">${esc(T.news)}</p>` : ''}
-  <div class="acts">${done ? '' : btn('next', 'Next step', 'btn go')}${T.leg && !done ? btn('prev', 'Back a step') : ''}${done ? '' : btn('replan', T.busy ? 'Checking…' : 'Replan from here')}${btn('stop', done ? 'Finish' : 'End')}${btn('tbook', 'Tickets')}</div>
-  <p class="soft">${T.gps ? 'Following your location' : 'No location signal, so tap Next step as you go'}. ${T.checked ? 'Disruption checked ' + time(T.checked) + ', again every minute.' : navigator.onLine ? 'Checking for disruption…' : 'Offline: disruption checks resume with signal.'}</p></div>${legsList(r)}`;
+  <div class="pad stack">${tripBody(T, r, done, left)}</div>${legsList(r)}`;
+}
+// On a bus or train: current stop, stops to go, and which vehicle you are on.
+function vRide(T, r, l, left) {
+  const x = T.at, H = l.halts, n = H.length - 1, on = !!(T.on && x), end = H[n].name;
+  const title = !on ? `<p style="font-weight:600">Board the ${esc(l.lineName || MODE[l.mode])} at</p><h2 style="font-size:27px">${esc(H[0].name)}</h2><p>${l.towards ? 'Towards ' + esc(l.towards) + '. ' : ''}${l.platform ? esc(/^\w$/.test(l.platform) ? 'Stop ' + l.platform : l.platform) : ''}</p>`
+    : x.left <= 0 ? `<p style="font-weight:600">Get off here</p><h2 style="font-size:27px">${esc(end)}</h2>`
+      : `<p style="font-weight:600">${x.here ? 'You are at' : 'You have passed'}</p><h2 style="font-size:27px">${esc(H[x.i].name)}</h2><p>Next stop: <b>${esc(H[x.i + 1].name)}</b></p>`;
+  const src = { gps: 'From your location', vehicle: `From live tracking of your ${l.mode === 'bus' ? 'bus, ' + esc(T.vid || '') : 'train'}`, time: 'Estimated from the timetable' };
+  const wait = v => Math.max(0, Math.round((v.at[0] - Date.now()) / 6e4));
+  const deps = (T.deps || []).slice(0, 3).map(v => btn('board', `${wait(v) ? wait(v) + ' min' : 'Due'}${v.to ? `<small style="font-weight:400">${esc(v.to.replace(/ (Underground|DLR|Rail) Station| \(London\)/g, '').slice(0, 26))}</small>` : ''}`, 'btn', `data-v="${esc(v.id)}" aria-label="I am on the one due in ${wait(v)} minutes"`)).join('');
+  return `<div class="sign"><div class="head"><div>${title}</div><div style="text-align:right"><p class="figure" style="font-size:30px;white-space:nowrap">${on ? x.left > 0 ? x.left + (x.left > 1 ? ' stops' : ' stop') : 'Now' : dur(left)}</p><p>${on ? 'get off ' + time(x.eta) : 'arrive ' + time(Date.now() + left * 6e4)}</p></div></div>
+  ${on ? `<div class="line" role="img" aria-label="${x.i} of ${n} stops done">${H.map((h, i) => `<i class="${i <= x.i ? 'd' : ''}${i === x.i ? ' h' : ''}"></i>`).join('')}</div><p style="font-size:14px">${src[x.src]}. Get off at ${esc(end)}.</p>` : ''}</div>
+  <div class="pad stack">${on && x.left === 1 ? `<p class="note bad" style="font-weight:600;font-size:17px">Get off at the next stop, ${esc(end)}</p>` : ''}
+  ${!on ? `<div>${deps ? `<p style="margin-bottom:8px">Coming to ${esc(H[0].name)}. Tap the one you get on:</p><div class="acts">${deps}</div>` : `<p class="soft">${E.inLondon(l.from) && l.mode !== 'train' ? navigator.onLine ? T.polled ? 'No live times for this stop right now.' : 'Checking live times…' : 'No signal for live times.' : `Due ${time(H[0].at)} by the timetable. Live delays are not available here, so check the board or stop display.`}</p>${l.from.crs ? `<div class="acts" style="margin-top:8px">${link('Live departures', `https://www.realtimetrains.co.uk/search/simple/gb-nr:${l.from.crs}`)}</div>` : ''}`}</div>` : ''}
+  ${tripBody(T, r, false, left, on ? 'I have got off' : 'I am on board')}</div>
+  ${on ? `<ol class="halts">${H.map((h, i) => `<li class="${i < x.i ? 'd' : i === x.i ? 'h' : ''}"${i === x.i ? ' aria-current="step"' : ''}><i style="background:${colour(l)}"></i><span>${esc(h.name)}${i === n ? ' <b>(get off)</b>' : ''}</span><time>${i < x.i ? '' : i === x.i ? x.here ? 'now' : 'passed' : time(T.veh && T.veh.at[i] ? T.veh.at[i] : x.eta - (H[n].at - h.at))}</time></li>`).join('')}</ol>` : ''}
+  <details class="pad" style="padding-top:0"><summary>Whole journey</summary><div style="margin:0 -16px">${legsList(r)}</div></details>`;
+}
+function tripBody(T, r, done, left, next) {
+  return `${T.offer ? `<div class="note sign"><h3>${esc(T.offer.why)}</h3><p style="margin-top:4px">New route from ${T.offer.gps ? 'where you are' : esc(T.offer.at)}: ${dur(T.offer.route.mins)}, ${cost(T.offer.route)}, by ${esc(how(T.offer.route))}. Your current route has about ${dur(left)} left.</p><div class="acts">${btn('take', 'Switch to it', 'btn dark')}${btn('keep', 'Keep mine')}</div></div>` : ''}
+  ${T.news ? `<p class="note bad">${esc(T.news.length > 170 ? T.news.slice(0, 165).replace(/\s\S*$/, '') + '…' : T.news)}</p>` : ''}
+  <div class="acts">${done ? '' : btn('next', next || 'Next step', 'btn go')}${(T.leg || T.on) && !done ? btn('prev', 'Back a step') : ''}${done ? '' : btn('replan', T.busy ? 'Checking…' : 'Replan from here')}${btn('stop', done ? 'Finish' : 'End')}${btn('tbook', 'Tickets')}</div>
+  <p class="soft">${T.gps ? 'Following your location' : 'No location signal, so tap the yellow button as you go'}. ${T.checked ? 'Disruption checked ' + time(T.checked) + ', again every minute.' : navigator.onLine ? 'Checking for disruption…' : 'Offline: disruption checks resume with signal.'}</p>`;
 }
 function remaining() {
-  const T = S.trip, r = T.route, l = r.legs[T.leg]; let f = Math.min(.95, (Date.now() - T.legAt) / 6e4 / l.mins);
+  const T = S.trip, r = T.route, l = r.legs[T.leg];
+  if (T.on && T.at) return Math.max(1, Math.round((T.at.eta - Date.now()) / 6e4) + r.legs.slice(T.leg + 1).reduce((t, x) => t + x.mins + (x.wait || 0), 0));
+  let f = Math.min(.95, (Date.now() - T.legAt) / 6e4 / l.mins);
   if (T.gps && S.pos && l.km) f = Math.max(0, Math.min(1, 1 - E.km(S.pos, l.to) / Math.max(.05, E.km(l.from, l.to))));
   const timed = r.src === 'live' && r.legs.slice(T.leg).some(x => !['walk', 'cycle', 'hire', 'drive', 'taxi'].includes(x.mode)) ? (r.arr - Date.now()) / 6e4 : 0; // cannot beat the timetable
   return Math.max(1, Math.round(timed), Math.round(l.mins * (1 - f) + r.legs.slice(T.leg + 1).reduce((t, x) => t + x.mins + (x.wait || 0), 0)));
 }
 function startTrip(r) {
   S.trip = { route: r, leg: 0, legAt: Date.now(), gps: false, off: 0, dest: r.legs[r.legs.length - 1].to };
-  store.set('trip', S.trip); render(); drawRoute(r); follow();
+  enter(); store.set('trip', S.trip); render(); drawRoute(r); follow();
 }
 function follow() {
   if (navigator.geolocation) S.watch = navigator.geolocation.watchPosition(p => { gotPos(p.coords); moved(); }, () => { if (S.trip && S.trip.gps) { S.trip.gps = false; render(); } }, { enableHighAccuracy: true, maximumAge: 5000 });
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { S.lock = w; }).catch(() => {});
   clearInterval(S.timer); S.timer = setInterval(check, 60000); check();
+  clearInterval(S.tick); S.tick = setInterval(tick, 10000); poll();
 }
 function stopTrip() {
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch);
   if (S.lock) S.lock.release().catch(() => {});
-  clearInterval(S.timer); S.trip = null; S.watch = S.lock = null; store.set('trip', null); render(); drawPins(); drawRoute(current());
+  clearInterval(S.timer); clearInterval(S.tick); vehLayer.clearLayers(); S.trip = null; S.watch = S.lock = null; store.set('trip', null); render(); drawPins(); drawRoute(current());
 }
-function step(n) { const T = S.trip; T.leg = Math.max(0, Math.min(T.route.legs.length, T.leg + n)); T.legAt = Date.now(); T.off = 0; store.set('trip', T); render(); if (T.route.legs[T.leg]) map.fitBounds(T.route.legs[T.leg].path, { padding: [50, 50], maxZoom: 16 }); }
+// ---- Stop by stop ----
+const vehLayer = L.layerGroup().addTo(map), ride = () => { const T = S.trip, l = T && T.route.legs[T.leg]; return l && Track.rides(l) ? l : null; };
+function enter() { // new leg: forget the last vehicle, work out where the stops are
+  const T = S.trip; Object.assign(T, { on: 0, at: null, veh: null, vid: null, deps: null, polled: 0, told: null, far: 0 }); vehLayer.clearLayers();
+  const l = ride(); if (!l) return;
+  l.halts.forEach(h => { if (h.lat == null) { const s = TUBE && (h.ids || []).map(i => TUBE.stations[i]).find(Boolean); if (s) { h.lat = s[1]; h.lon = s[2]; } } });
+  Track.prepare(l);
+  if (l.mode === 'bus' && l.route && navigator.onLine) Live.lineStops(l.route).then(k => { l.halts.slice(1, -1).forEach(h => { h.lat = h.lon = undefined; h.at = null; }); Track.prepare(l, k); if (S.trip === T) locateMe(true); }).catch(() => {});
+}
+function board(id) {
+  const T = S.trip, l = ride(); if (!l) return;
+  const v = id && (T.deps || []).find(d => d.id === id);
+  T.on = v && v.at[0] > Date.now() ? v.at[0] : Date.now(); T.vid = id || null; T.veh = v ? { at: v.at, seen: Date.now() } : null; T.off = 0;
+  locateMe(); store.set('trip', T); render(); poll();
+}
+function locateMe(draw) {
+  const T = S.trip, l = ride(); if (!l || !T.on) return;
+  T.at = Track.locate(l, { now: Date.now(), pos: S.pos, veh: T.veh, on: T.on, last: T.at ? T.at.i : 0, timed: l.mode === 'train' && T.route.source === 'National timetables' });
+  vehLayer.clearLayers();
+  if (T.at.src !== 'gps') L.circleMarker([T.at.point.lat, T.at.point.lon], { radius: 10, color: '#17181a', weight: 3, fillColor: '#ffd60a', fillOpacity: 1, interactive: false }).addTo(vehLayer);
+  const key = T.leg + ':' + (T.at.left <= 0 ? 0 : T.at.left === 1 ? 1 : 2);
+  if (T.at.left <= 1 && T.told !== key) { T.told = key; chime(); }
+  if (draw && !S.book) render();
+}
+function chime() { // only while the app is open; iPhones do not let web pages vibrate
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+  try { const a = S.audio, t = a.currentTime; [0, .25].forEach((d, i) => { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = i ? 990 : 740; g.gain.setValueAtTime(.2, t + d); g.gain.exponentialRampToValueAtTime(.001, t + d + .22); o.connect(g).connect(a.destination); o.start(t + d); o.stop(t + d + .23); }); } catch (e) { /* no sound allowed */ }
+}
+function wake() { try { S.audio = S.audio || new (window.AudioContext || window.webkitAudioContext)(); S.audio.resume(); } catch (e) { /* no sound */ } }
+async function poll() { // live vehicles on this line, London only
+  const T = S.trip, l = ride(); if (!l || !l.route || l.mode === 'train' || !navigator.onLine || document.hidden || T.polling || !E.inLondon(l.from)) return;
+  T.polling = true;
+  try {
+    const p = await Live.arrivals(l.route); if (S.trip !== T || ride() !== l) return;
+    T.deps = Track.departures(l, p);
+    if (T.on && T.vid) { const v = Track.follow(l, p, T.vid); if (v) T.veh = v; }
+  } catch (e) { /* GPS or timetable instead */ } finally { T.polling = false; if (S.trip === T && ride()) { T.polled = Date.now(); locateMe(); if (!S.book) render(); } }
+}
+let ticks = 0;
+function tick() { if (!ride() || document.hidden) return; locateMe(true); if (++ticks % 2 === 0) poll(); }
+function step(n) {
+  const T = S.trip; wake();
+  if (n > 0 && ride() && !T.on) board();
+  else if (n < 0 && T.on) { enter(); render(); poll(); }
+  else move(n);
+}
+function move(n) { const T = S.trip; T.leg = Math.max(0, Math.min(T.route.legs.length, T.leg + n)); T.legAt = Date.now(); T.off = 0; enter(); store.set('trip', T); render(); poll(); if (T.route.legs[T.leg]) map.fitBounds(T.route.legs[T.leg].path, { padding: [50, 50], maxZoom: 16 }); }
 function moved() {
   const T = S.trip; if (!T) return;
   const first = !T.gps, l = T.route.legs[T.leg]; T.gps = true;
   if (!l || S.pos.acc > 400) { if (first) render(); return; }
-  if (E.km(S.pos, l.to) * 1000 < Math.max(60, Math.min(120, S.pos.acc))) { step(1); return; }
+  const riding = Track.rides(l);
+  if (riding) {
+    if (!T.on) { // moving along the line away from the stop means you are on board
+      const p = Track.project(S.pos, l.path, Track.measure(l.path), 0);
+      T.far = p.d < 60 && p.s > 250 && S.pos.acc < 80 ? (T.far || 0) + 1 : 0;
+      if (T.far >= 3) { board(); toast('Looks like you are on board. Tracking your stops.'); return; }
+    } else locateMe();
+  }
+  if (!(riding && !T.on) && E.km(S.pos, l.to) * 1000 < Math.max(60, Math.min(120, S.pos.acc))) { move(1); return; }
   const nx = T.route.legs[T.leg + 1], here = E.toPath(S.pos, l.path);
-  if (nx && nx.path.length > 2 && here > 200 && E.toPath(S.pos, nx.path) < 60) { step(1); return; }
+  if (nx && nx.path.length > 2 && here > 200 && E.toPath(S.pos, nx.path) < 60 && (!riding || T.on)) { move(1); return; }
   const rest = T.route.legs.slice(T.leg), mapped = rest.every(x => x.path.length > 2 || x.mode === 'walk');
   T.off = Math.min(...rest.map(x => E.toPath(S.pos, x.path))) > (mapped ? 300 : 900) + S.pos.acc ? T.off + 1 : 0;
   if (T.off === 3 && !T.offer) replan('You have left the route');
-  if (first) render();
+  if ((first || T.on) && !S.book) render();
 }
-const here = () => { const T = S.trip, l = T.route.legs[T.leg]; return S.pos && Date.now() - S.pos.at < 18e4 ? { p: { name: 'My location', lat: S.pos.lat, lon: S.pos.lon }, gps: true } : { p: l ? l.from : T.dest, gps: false }; };
+const here = () => { const T = S.trip, l = T.route.legs[T.leg]; return S.pos && Date.now() - S.pos.at < 18e4 ? { p: { name: 'My location', lat: S.pos.lat, lon: S.pos.lon }, gps: true } : T.on && T.at && ride() ? { p: (h => ({ name: h.name, lat: h.lat, lon: h.lon }))(l.halts[Math.min(T.at.i + (T.at.here ? 0 : 1), l.halts.length - 1)]), gps: false } : { p: l ? l.from : T.dest, gps: false }; };
 async function replan(why, onlyIfBetter) {
   const T = S.trip; if (!T || T.busy || !T.route.legs[T.leg]) return;
   T.busy = true; if (!onlyIfBetter) render();
@@ -393,8 +471,9 @@ async function check() {
 // ---- Rendering and events ----
 const TABS = { plan: 'Plan', build: 'Build', status: 'Status', prices: 'Prices' };
 function render() {
-  const keep = $('#panel').scrollTop, key = [S.tab, !!S.sel, S.book, !!S.trip].join();
+  const opened = [...view.querySelectorAll('details')].map(d => d.open), keep = $('#panel').scrollTop, key = [S.tab, !!S.sel, S.book, !!S.trip].join();
   view.innerHTML = S.book ? vBook(S.trip ? S.trip.route : S.tab === 'build' ? S.built : S.sel) : S.trip ? vTrip() : S.tab === 'plan' ? S.sel ? vRoute(S.sel) : vPlan() : S.tab === 'build' ? vBuild() : S.tab === 'status' ? vStatus() : vPrices();
+  if (S.trip && render.key === key) view.querySelectorAll('details').forEach((d, i) => { if (opened[i]) d.open = true; });
   const w = $('#whenMode'); if (w) w.value = S.whenMode;
   $('#panel').scrollTop = render.key === key ? keep : 0; render.key = key;
   const n = useStatus() ? Object.values(S.status).filter(s => s.level && s.mode !== 'national-rail').length : 0;
@@ -411,12 +490,12 @@ const act = {
   pri: d => { prefs.priority = d.p; save(); rerank(); render(); drawRoute(S.list[0]); },
   reset: () => { ['maxMins', 'maxCost', 'maxKm', 'maxWalk', 'maxChanges', 'stepFree'].forEach(k => { prefs[k] = E.DEFAULTS[k]; }); prefs.modes = Object.assign({}, E.DEFAULTS.modes); save(); rerank(); render(); plan(true); },
   open: d => { S.sel = S.list[d.i]; render(); drawRoute(S.sel); }, back: () => { lab(); render(); drawRoute(S.list[0]); },
-  start: () => startTrip(S.sel), startb: () => startTrip(S.built), book: () => { S.book = true; render(); }, bookb: () => { S.book = true; render(); }, tbook: () => { S.book = true; render(); }, unbook: () => { S.book = false; render(); },
+  start: () => { wake(); startTrip(S.sel); }, startb: () => { wake(); startTrip(S.built); }, book: () => { S.book = true; render(); }, bookb: () => { S.book = true; render(); }, tbook: () => { S.book = true; render(); }, unbook: () => { S.book = false; render(); },
   status: async () => { const ok = await loadStatus(); if (!ok) toast('Live status is not reachable right now.'); rerank(); render(); },
   avoid: d => { const i = prefs.avoid.indexOf(d.l); i < 0 ? prefs.avoid.push(d.l) : prefs.avoid.splice(i, 1); save(); rerank(); render(); plan(true); toast(i < 0 ? 'Routes will avoid that line.' : 'That line is back in your routes.'); },
   addstop: () => { S.build.stops.push(null); S.build.modes.push('best'); S.built = null; render(); }, unstop: d => { S.build.stops.splice(d.i, 1); S.build.modes.splice(Math.max(0, d.i - 1), 1); S.built = null; render(); drawPins(); drawRoute(null); }, build,
-  next: () => step(1), prev: () => step(-1), stop: () => { S.sel = null; S.book = false; stopTrip(); }, replan: () => replan('Another way from here'), keep: () => { S.trip.kept = S.trip.offer.route.sig; S.trip.offer = null; render(); },
-  take: () => { const T = S.trip; T.route = T.offer.route; T.offer = null; T.news = ''; T.leg = 0; T.level = T.route.level; T.off = 0; T.legAt = Date.now(); store.set('trip', T); render(); drawRoute(T.route); }
+  board: d => { wake(); board(d.v); }, next: () => step(1), prev: () => step(-1), stop: () => { S.sel = null; S.book = false; stopTrip(); }, replan: () => replan('Another way from here'), keep: () => { S.trip.kept = S.trip.offer.route.sig; S.trip.offer = null; render(); },
+  take: () => { const T = S.trip; T.route = T.offer.route; T.offer = null; T.news = ''; T.leg = 0; T.level = T.route.level; T.off = 0; T.legAt = Date.now(); enter(); store.set('trip', T); render(); drawRoute(T.route); poll(); }
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b && act[b.dataset.a]) act[b.dataset.a](b.dataset); if (!e.target.closest('.box')) shut(); });
 document.addEventListener('toggle', e => { if (e.target.matches && e.target.matches('[data-a-toggle]')) S.open = e.target.open; }, true);
@@ -478,9 +557,9 @@ render(); drawPins();
 Promise.all(['data/tube.json', 'data/rail.json', 'data/thames.json'].map(u => fetch(u).then(r => r.json()))).then(async ([t, r, w]) => {
   TUBE = t; NET = E.makeNet(t); THAMES = w; RAIL = r.map(s => ({ name: s[0], crs: s[1], lat: s[2], lon: s[3] })); drawBase();
   const old = store.get('trip', null);
-  if (old) { const fix = x => { x.dep = +new Date(x.dep); x.arr = +new Date(x.arr); }; fix(old.route); old.route.legs.forEach(fix); old.busy = false; old.offer = null; S.trip = old; render(); drawRoute(old.route); follow(); return; }
+  if (old) { const fix = x => { x.dep = +new Date(x.dep); x.arr = +new Date(x.arr); }; fix(old.route); old.route.legs.forEach(fix); old.busy = old.polling = false; old.offer = null; S.trip = old; render(); drawRoute(old.route); follow(); return; }
   plan(); if (await loadStatus()) plan(true);
   if (navigator.permissions && last) navigator.permissions.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted') locate().catch(() => {}); }).catch(() => {});
 }).catch(() => { view.innerHTML = '<p class="pad">The saved station data did not load. Reload the page to try again.</p>'; });
-window.Wayfare = { S, replan, check, moved, gotPos };
+window.Wayfare = { S, tick, poll, locateMe, startTrip, replan, check, moved, gotPos };
 }

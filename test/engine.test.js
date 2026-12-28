@@ -16,3 +16,19 @@ const CG = { name: 'Covent Garden', lat: 51.5129, lon: -.1243 }, charged = (a, b
 assert(charged(CS, CG, '2027-01-12T10:00'), 'charged in the zone'); assert(!charged(CS, CG, '2027-01-12T20:00'), 'not in the evening'); assert(!charged(KX, CS, '2027-01-12T10:00'), 'not outside the zone');
 assert(E.STRIKE.test('due to strike action') && !E.STRIKE.test('signal failure'));
 console.log('all engine tests pass');
+// Stop tracking
+require('../js/track.js');
+{
+  const T0 = Date.now(), l = E.tubeLegs(net, KX, { name: 'Stockwell', lat: 51.4723, lon: -.1230 }, { maxWalk: 1 }).find(x => x.line); l.dep = new Date(T0); l.arr = new Date(T0 + l.mins * 6e4);
+  Track.prepare(l); const H = l.halts, n = H.length - 1; assert(n > 3 && H.every((h, i) => !i || h.s > H[i - 1].s && h.at > H[i - 1].at), 'stops in order');
+  const base = { now: T0, on: T0 };
+  let x = Track.locate(l, Object.assign({}, base, { pos: { lat: H[2].lat, lon: H[2].lon, acc: 20, at: T0 } })); assert(x.src === 'gps' && x.i === 2 && x.here && x.left === n - 2, 'GPS at a stop');
+  const preds = H.map((h, i) => ({ vehicleId: '7', naptanId: h.ids[0], stationName: h.name, expectedArrival: new Date(T0 + (i - 1.5) * 12e4).toISOString() })).slice(2);
+  x = Track.locate(l, Object.assign({}, base, { veh: Track.follow(l, preds, '7') })); assert(x.src === 'vehicle' && x.i === 1 && x.eta === T0 + (n - 1.5) * 12e4, 'live vehicle between stops 1 and 2');
+  x = Track.locate(l, { now: H[3].at + 1000, on: T0 }); assert(x.src === 'time' && x.i === 3, 'timetable');
+  x = Track.locate(l, Object.assign({}, base, { last: 2 })); assert(x.i === 2, 'never goes backwards');
+  const wrong = H.map((h, i) => ({ vehicleId: '9', naptanId: h.ids[0], stationName: h.name, expectedArrival: new Date(T0 + (n - i + 1) * 6e4).toISOString() })); assert.equal(Track.departures(l, wrong).length, 0, 'opposite direction ignored');
+  const branch = [0, 1].map(i => ({ vehicleId: '5', naptanId: H[i].ids[0], stationName: H[i].name, expectedArrival: new Date(T0 + (i + 1) * 6e4).toISOString() })); assert.equal(Track.departures(l, branch).length, 1);
+  assert.equal(Track.departures(l, branch.concat({ vehicleId: '5', naptanId: 'x', stationName: 'Elsewhere', expectedArrival: new Date(T0 + 3e5).toISOString() })).length, 0, 'other branch ignored');
+  console.log('stop tracking tests pass');
+}

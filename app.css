@@ -123,3 +123,8 @@ details[open]>summary::before{transform:rotate(45deg)}
  #mapbox{grid-area:1/2/3/3}#panel{grid-area:1/1}#tabs{grid-area:2/1}#grow{display:none}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+.line{display:flex;align-items:center;gap:3px;margin:12px 0 8px}.line i{flex:1;height:7px;border-radius:4px;background:#17181a30}.line i.d{background:#17181a}.line i.h{height:15px;box-shadow:0 0 0 3px #fff}
+.halts{padding:0 16px 16px}.halts li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:12px;align-items:center;min-height:38px}
+.halts i{width:14px;height:14px;border-radius:50%}.halts li.h i{box-shadow:0 0 0 4px var(--sign)}.halts li.d i{opacity:.4}
+.halts li.d{color:var(--soft)}.halts li.h{font-weight:700;font-size:18px}.halts time{font-variant-numeric:tabular-nums;font-size:15px}
