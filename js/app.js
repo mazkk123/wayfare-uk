@@ -132,13 +132,16 @@ async function compute(a, b, t, quick, use) {
   return { routes: live.routes.concat(fill), live: live.routes.length > 0 };
 }
 let gen = 0;
+// Never redraw the page under someone who is typing; catch up once they leave the box.
+const typing = () => [...view.querySelectorAll('[data-place]')].some(i => { const k = i.dataset.place, p = k[0] === 's' ? S.build.stops[+k.slice(1)] : S[k]; return i === document.activeElement || i.value.trim() !== (p ? p.name : ''); });
+document.addEventListener('focusout', e => { if (e.target.dataset && e.target.dataset.place) setTimeout(() => { if (S.stale && !typing()) render(); }, 250); });
 async function plan(quiet) {
   if (!S.from || !S.to || !RAIL.length) return;
   const g = ++gen, t = target();
   if (E.km(S.from, S.to) < .03) { S.raw = []; S.list = []; S.msg = 'Start and destination are the same place.'; render(); return; }
   S.busy = true; S.msg = '';
   if (!S.example) store.set('last', { from: S.from, to: S.to });
-  const show = (raw, live) => { if (g !== gen) return; S.raw = raw; S.live = live; rerank(); if (S.tab === 'plan' && !S.trip && !S.sel) { render(); drawPins(); drawRoute(S.list[0]); } };
+  const show = (raw, live) => { if (g !== gen) return; S.raw = raw; S.live = live; rerank(); if (S.tab === 'plan' && !S.trip && !S.sel) { if (typing()) S.stale = true; else render(); drawPins(); drawRoute(S.list[0]); } };
   const r = await compute(S.from, S.to, t, x => { if (!quiet) show(x, null); });
   if (g !== gen) return;
   S.busy = false; show(r.routes, r.live); net();
@@ -268,6 +271,7 @@ function vBuild() {
 }
 async function build() {
   const B = S.build;
+  if (!await settle()) return;
   if (B.stops.some(p => !p)) { toast('Fill in every stop first.'); return; }
   S.busyB = true; render();
   let when = new Date(), legs = [], live = false, err = '', nearSt = p => { const s = RAIL.map(x => [E.km(p, x), x]).sort((a, b) => a[0] - b[0])[0]; return s[0] < 1 ? Object.assign({}, p, { crs: s[1].crs }) : p; };
@@ -307,7 +311,7 @@ function vPrices() {
   <label class="check"><input type="checkbox" id="railcard" data-c="railcard" ${prefs.railcard ? 'checked' : ''}> I have a railcard (a third off train estimates)</label><label class="check"><input type="checkbox" id="ulez" data-c="ulez" ${prefs.ulez ? 'checked' : ''}> My car does not meet the ULEZ standard</label></div>
   <div class="pad"><h3 style="margin-bottom:8px">Published prices</h3>${row('Tube, zone 1', '£3.00–3.10', 'off-peak and peak')}${row('Tube, zones 1 and 2', '£3.10–3.60', 'off-peak and peak')}${row('Tube, zones 1 to 6', '£4.00–5.90', 'off-peak and peak')}${row('London bus or tram', '£1.85', 'more buses free within an hour')}${row('Bus elsewhere in England', 'up to £3', 'cap drops to £2 from January 2027')}${row('Santander Cycles', '£1.65', 'each 30 minutes')}${row('Lime', '£1 + 31p a minute', 'pay as you go')}${row('Congestion Charge', '£18', '7am to 6pm weekdays, noon to 6pm weekends')}${row('ULEZ', '£12.50', 'older cars, every day')}${row('Trainline booking fee', '£0.59–2.79', 'train companies charge none')}</div>
   <div class="pad"><h3>Put Wayfare on your iPhone</h3><p style="margin-top:6px">Open it in Safari, tap Share, then Add to Home Screen. After one visit it opens without signal, with the whole Tube network, 2,600 stations and the map areas you have already viewed.</p></div>
-  <p class="pad soft">Station data © David Wheatley and contributors, ODbL. Contains OS data © Crown copyright. Timetables outside London from Transitous.</p>`;
+  <p class="pad soft">Postcodes from postcodes.io. Station data © David Wheatley and contributors, ODbL. Contains OS data © Crown copyright. Timetables outside London from Transitous.</p>`;
 }
 
 // ---- Follow mode ----
@@ -471,6 +475,7 @@ async function check() {
 // ---- Rendering and events ----
 const TABS = { plan: 'Plan', build: 'Build', status: 'Status', prices: 'Prices' };
 function render() {
+  S.stale = false;
   const opened = [...view.querySelectorAll('details')].map(d => d.open), keep = $('#panel').scrollTop, key = [S.tab, !!S.sel, S.book, !!S.trip].join();
   view.innerHTML = S.book ? vBook(S.trip ? S.trip.route : S.tab === 'build' ? S.built : S.sel) : S.trip ? vTrip() : S.tab === 'plan' ? S.sel ? vRoute(S.sel) : vPlan() : S.tab === 'build' ? vBuild() : S.tab === 'status' ? vStatus() : vPrices();
   if (S.trip && render.key === key) view.querySelectorAll('details').forEach((d, i) => { if (opened[i]) d.open = true; });
@@ -485,7 +490,7 @@ const act = {
   tab: d => { const t = d.t; if (S.trip && t !== 'plan') { toast('End the journey first to use ' + TABS[t] + '.'); return; } S.tab = t; lab(); render(); drawPins(); drawRoute(t === 'build' ? S.built && !S.built.error ? S.built : null : S.list[0]); if (t === 'status' && !statusFresh()) act.status(); },
   swap: () => { [S.from, S.to] = [S.to, S.from]; render(); drawPins(); plan(); },
   clear: d => { setPlace(d.k, null, true); const i = document.getElementById(d.k); if (i) i.focus(); },
-  go: () => { loadStatus().then(() => plan()); plan(); },
+  go: async () => { if (document.activeElement) document.activeElement.blur(); if (!await settle()) return; loadStatus().then(() => plan()); plan(); },
   mode: d => { prefs.modes[d.m] = !prefs.modes[d.m]; save(); rerank(); render(); drawRoute(S.list[0]); if (prefs.modes[d.m]) plan(true); },
   pri: d => { prefs.priority = d.p; save(); rerank(); render(); drawRoute(S.list[0]); },
   reset: () => { ['maxMins', 'maxCost', 'maxKm', 'maxWalk', 'maxChanges', 'stepFree'].forEach(k => { prefs[k] = E.DEFAULTS[k]; }); prefs.modes = Object.assign({}, E.DEFAULTS.modes); save(); rerank(); render(); plan(true); },
@@ -511,7 +516,12 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => { const t = e.target; if (t.dataset.r) document.getElementById(t.dataset.r + '-out').textContent = OUT[t.dataset.r](+t.value); if (t.dataset.place) suggest(t); });
 document.addEventListener('focusin', e => { if (e.target.dataset.place) { e.target.select(); suggest(e.target, true); } });
 document.addEventListener('keydown', e => {
-  const box = e.target.dataset && e.target.dataset.place && e.target.closest('.box').querySelector('.sugs'); if (!box) return;
+  if (!e.target.dataset || !e.target.dataset.place) return;
+  const box = e.target.closest('.box').querySelector('.sugs');
+  if (!box || !box.querySelector('button')) { // the keyboard's Go key, before any suggestion has arrived
+    if (e.key === 'Enter') { e.preventDefault(); if (S.tab === 'build') settle().then(ok => ok && render()); else act.go(); }
+    return;
+  }
   const it = [...box.children], i = it.findIndex(x => x.classList.contains('on'));
   if (/Arrow(Up|Down)/.test(e.key)) { e.preventDefault(); if (i >= 0) it[i].classList.remove('on'); const n = it[(i + (e.key === 'ArrowDown' ? 1 : -1) + it.length) % it.length]; if (n) n.classList.add('on'); }
   else if (e.key === 'Enter') { e.preventDefault(); const n = it[Math.max(0, i)]; if (n) n.click(); } else if (e.key === 'Escape') shut();
@@ -535,23 +545,40 @@ function local(q) {
 let timer, sg = 0;
 function suggest(inp, fresh) {
   clearTimeout(timer); const g = ++sg, q = fresh ? '' : inp.value.trim(), k = inp.dataset.place;
-  const draw = list => {
+  const draw = (list, msg) => {
     if (g !== sg || !inp.isConnected) return; shut();
     const box = document.createElement('div'); box.className = 'sugs';
     const add = (name, sub, f) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = name; if (sub) { const s = document.createElement('small'); s.textContent = sub; b.append(s); } b.onmousedown = e => e.preventDefault(); b.onclick = e => { e.stopPropagation(); sg++; shut(); f(); }; box.append(b); };
     if (!q) add('Use my location', '', async () => { try { const p = await locate(); setPlace(k, { name: 'My location', lat: p.lat, lon: p.lon }); } catch (e) { toast('Location is off here. Tap the map instead.'); } });
     list.slice(0, 6).forEach(p => add(p.name, p.sub, () => setPlace(k, p)));
+    if (msg) { const m = document.createElement('p'); m.textContent = msg; box.append(m); }
     if (box.children.length) inp.closest('.box').append(box);
   };
   if (q.length < 2) { draw(S.recent); return; }
   const near = local(q); draw(near);
-  if (navigator.onLine) timer = setTimeout(async () => { try { const r = await Live.geocode(q, S.pos || { lat: 51.51, lon: -.12 }); draw(near.slice(0, 3).concat(r.filter(x => !near.slice(0, 3).some(y => y.name === x.name)))); } catch (e) { /* stations only */ } }, 280);
+  if (navigator.onLine) timer = setTimeout(async () => { try { const r = await Live.geocode(q, S.pos || { lat: 51.51, lon: -.12 }); draw(near.slice(0, 3).concat(r.filter(x => !near.slice(0, 3).some(y => y.name === x.name))));
+    if (!r.length && !near.length && g === sg) draw([], `Nothing found for "${q}". Check the spelling, or tap the map.`); } catch (e) { if (!near.length && g === sg) draw([], 'Place search is not answering. Try again, use a station name, or tap the map.'); } }, 280);
+  else if (!near.length) draw([], 'Offline: search by station name, or tap the map.');
+}
+// Text typed but not picked from the list: use the best match. False if there is none.
+async function settle() {
+  for (const inp of view.querySelectorAll('[data-place]')) {
+    const k = inp.dataset.place, q = inp.value.trim(), now = k[0] === 's' ? S.build.stops[+k.slice(1)] : S[k];
+    if (!q || now && now.name === q) continue;
+    clearTimeout(timer); sg++; shut();
+    let p = local(q)[0];
+    if (!p || p.name.toLowerCase() !== q.toLowerCase()) try { p = (await Live.geocode(q, S.pos || { lat: 51.51, lon: -.12 }))[0] || p; } catch (e) { /* station match, if any */ }
+    if (!p) { toast(`Could not find "${q}". Check it, or tap the map.`); inp.focus(); return false; }
+    if (k[0] === 's') { S.build.stops[+k.slice(1)] = p; S.built = null; } else { S[k] = p; S.example = false; }
+    inp.value = p.name; S.recent = [p, ...S.recent.filter(x => x.name !== p.name)].slice(0, 5); store.set('recent', S.recent);
+  }
+  drawPins(); return true;
 }
 
 // ---- Start ----
 addEventListener('online', () => { net(); if (S.trip) check(); else loadStatus().then(() => plan(true)); });
 addEventListener('offline', () => { S.live = false; net(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.trip) check(); else if (Date.now() - S.statusAt > 3e5) loadStatus().then(ok => { if (ok) { rerank(); if (S.tab === 'plan' && !S.sel && !document.activeElement.dataset.place) render(); } }); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (S.trip) check(); else if (Date.now() - S.statusAt > 3e5) loadStatus().then(ok => { if (ok) { rerank(); if (S.tab === 'plan' && !S.sel && !typing()) render(); } }); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render(); drawPins();
 Promise.all(['data/tube.json', 'data/rail.json', 'data/thames.json'].map(u => fetch(u).then(r => r.json()))).then(async ([t, r, w]) => {

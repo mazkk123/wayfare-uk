@@ -140,11 +140,25 @@
     return base;
   }
 
-  async function geocode(q, bias) {
-    if (/^[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}$/i.test(q)) { // a complete postcode: one lookup
-      const r = await get('https://nominatim.openstreetmap.org/search?' + qs({ q, format: 'json', countrycodes: 'gb', limit: 1 }), 8000);
-      return r.map(x => ({ name: q.toUpperCase().replace(/\s*(\d\w\w)$/, ' $1'), sub: x.display_name.split(', ').slice(1, 4).join(', '), lat: +x.lat, lon: +x.lon }));
+  // Whole postcodes (with or without the space), part postcodes such as "E14 5", and districts such as "SE10".
+  async function postcode(q) {
+    const c = q.toUpperCase().replace(/[^A-Z0-9]/g, ''), api = 'https://api.postcodes.io/';
+    if (!/^[A-Z]{1,2}\d[A-Z\d]?(\d[A-Z]{0,2})?$/.test(c) || !/^[a-z0-9 -]+$/i.test(q)) return [];
+    const area = x => [].concat(x.admin_ward || [], x.admin_district || [], x.country || []).slice(0, 2).join(', '), at = x => ({ name: x.postcode, sub: area(x), lat: x.latitude, lon: x.longitude }), ok = x => x.latitude != null;
+    if (/\d[A-Z]{2}$/.test(c) && c.length > 4) try { const r = (await get(api + 'postcodes/' + c, 8000)).result; return ok(r) ? [at(r)] : []; } catch (e) {
+      if (!/^404/.test(e.message)) throw e;
+      // Withdrawn postcodes still have a last known position.
+      try { const r = (await get(api + 'terminated_postcodes/' + c, 8000)).result; return ok(r) ? [{ name: r.postcode, sub: 'Old postcode, last known position', lat: r.latitude, lon: r.longitude }] : []; } catch (e2) { return []; }
     }
+    const [o, l] = await Promise.allSettled([get(api + 'outcodes/' + c, 8000), get(api + 'postcodes?' + qs({ q: c, limit: 5 }), 8000)]), out = [];
+    if (o.status === 'fulfilled' && o.value.result) { const r = o.value.result; out.push({ name: r.outcode, sub: 'Centre of this postcode district, ' + (r.admin_district || [])[0], lat: r.latitude, lon: r.longitude }); }
+    if (l.status === 'fulfilled') out.push(...(l.value.result || []).filter(ok).map(at));
+    if (o.status === 'rejected' && l.status === 'rejected') throw l.reason;
+    return out;
+  }
+  async function geocode(q, bias) {
+    const pc = await postcode(q);
+    if (pc.length || /^[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}$/i.test(q)) return pc;
     const r = await get('https://api.transitous.org/api/v1/geocode?' + qs({ text: q, language: 'en', place: bias.lat + ',' + bias.lon, placeBias: 3 }), 8000), seen = new Set();
     return r.filter(x => x.country === 'GB').map(x => ({ name: x.name, sub: [x.street && !x.name.includes(x.street) ? x.street : '', ...(x.areas || []).filter(a => a.adminLevel > 4).slice(-2).reverse().map(a => a.name), x.zip].filter(Boolean).join(', '), lat: x.lat, lon: x.lon }))
       .filter(x => { const k = x.name + x.sub; return !seen.has(k) && seen.add(k); });

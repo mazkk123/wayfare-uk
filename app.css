@@ -128,3 +128,4 @@ details[open]>summary::before{transform:rotate(45deg)}
 .halts{padding:0 16px 16px}.halts li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:12px;align-items:center;min-height:38px}
 .halts i{width:14px;height:14px;border-radius:50%}.halts li.h i{box-shadow:0 0 0 4px var(--sign)}.halts li.d i{opacity:.4}
 .halts li.d{color:var(--soft)}.halts li.h{font-weight:700;font-size:18px}.halts time{font-variant-numeric:tabular-nums;font-size:15px}
+.sugs p{padding:12px 14px;font-size:15px}
