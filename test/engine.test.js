@@ -52,3 +52,16 @@ require('../js/nav.js');
   N.apply(d, [], [{ lat: 51.5, lon: .005, severity: 'Serious', text: 'A1', detail: '' }], { when: T0 }); assert.equal(d.mins, dm + 6, 'incident on a drive');
   console.log('directions and crowd tests pass');
 }
+
+// Closed roads, the charge zone and bus diversions
+{
+  const w = { path: [[51.5, 0], [51.5, .02]], roads: [{ s: 0, e: 1390, n: ['high street', 'a1'] }] }, d = (x, k) => Object.assign({ lat: 51.5, lon: .01, names: ['a1'], pts: [], dir: '', closed: true, severity: 'Minimal' }, x, k);
+  assert(Nav.meets(d(), w) > 600, 'closure on the way'); assert.equal(Nav.meets(d({ dir: 'west' }), w), -1, 'other carriageway'); assert(Nav.meets(d({ dir: 'east' }), w) > 0);
+  assert.equal(Nav.meets(d({ names: ['mill lane'] }), w), -1, 'only crossing it'); assert.equal(Nav.meets(d({ lat: 51.51 }), w), -1); assert.equal(Nav.meets(d(), w, 900) >= 900, false, 'already passed');
+  assert(E.inZone({ lat: 51.511, lon: -.12 }) && !E.inZone({ lat: 51.5226, lon: -.1571 }) && !E.inZone({ lat: 51.5055, lon: -.0754 }), 'ring road is free');
+  const drive = p => { const l = E.directLeg('drive', { name: 'N', lat: 51.545, lon: -.103 }, { name: 'S', lat: 51.478, lon: -.11 }); l.path = p; return E.finish([l], at, null, { src: 'live' }); }, thru = [[51.545, -.103], [51.525, -.105], [51.515, -.105], [51.505, -.105], [51.478, -.11]];
+  const rk = z => E.rank([drive(thru)], { prefs: Object.assign({}, P, { noZone: z }), when: at, net }); assert.equal(rk(false).list.length, 1); assert(/Congestion/.test(rk(false).list[0].legs[0].cost.note)); assert.equal(rk(true).list.length, 0); assert.equal(rk(true).hidden, 1);
+  const bus = { mode: 'bus', route: '22', from: { name: 'A' }, to: { name: 'B' }, km: 2, mins: 9, path: [], halts: [{ name: 'Sloane Square Station' }, { name: 'Putney Bridge' }] }, st = { 'bus-22': { bus: true, name: 'Bus 22', level: 1, text: 'on diversion', reason: 'Road closed. STOPS NOT SERVED from Hyde Park to Sloane Square Station.' } };
+  let q = E.disrupt({ legs: [bus] }, st, []); assert(q.level === 2 && bus.missed === 'Sloane Square Station', 'your stop is missed'); bus.halts[0].name = 'Elsewhere Road'; q = E.disrupt({ legs: [bus] }, st, []); assert(q.level === 1 && !bus.missed);
+  console.log('closure, zone and diversion tests pass');
+}

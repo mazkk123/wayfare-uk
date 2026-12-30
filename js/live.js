@@ -36,8 +36,24 @@
     return list.map(d => {
       let p = null;
       try { const v = JSON.parse(d.point || '[]'); if (v.length === 2) p = { lon: +v[0], lat: +v[1] }; } catch (e) { /* no location given */ }
-      return p && { lat: p.lat, lon: p.lon, severity: d.severity || '', category: d.category || '', text: text(d.location), detail: text(d.currentUpdate || d.comments), closed: /clos/i.test((d.comments || '') + (d.currentUpdate || '')) };
+      if (!p) return null;
+      const says = text(d.comments), shut = (d.streets || []).filter(s => /^closed/i.test(s.closure)), where = shut.length ? shut : d.streets || [];
+      // "Lane one closed" is not a closed road.
+      const closed = shut.length > 0 || /\b(road|bridge|street|carriageway|tunnel|slip road)( is| will be| has been)? closed|\broad closure|is closed (north|south|east|west)bound/i.test(says) && !/\blanes? .{0,30}clos/i.test(says);
+      const pts = []; shut.forEach(s => (s.segments || []).forEach(g => { try { JSON.parse(g.lineString).forEach(v => pts.push({ lat: v[1], lon: v[0] })); } catch (e) { /* no line */ } }));
+      const names = [...new Set(where.map(s => s.name).concat(d.location || '').flatMap(n => { const m = /^\s*(?:\[(\w+)\])?\s*([^(\[]*)/.exec(n); return [m[1], m[2]]; }).filter(Boolean).map(n => n.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim()).filter(Boolean))];
+      const way = /\b(north|south|east|west)bound/i.exec(shut.length ? shut.map(s => s.directions).join() : says), both = /both|all (directions|approaches)/i.test(shut.length ? shut.map(s => s.directions).join() : says);
+      return { id: d.id, lat: p.lat, lon: p.lon, severity: d.severity || '', category: d.category || '', text: text(d.location), says, detail: text(d.currentUpdate || d.comments), closed, pts, names, dir: way && !both ? way[1].toLowerCase() : '', start: +new Date(d.startDateTime) || 0, end: +new Date(d.endDateTime) || 0 };
     }).filter(Boolean);
+  }
+  // Diversions and suspensions for the bus routes asked about, in force at the time of travel.
+  async function buses(ids, when) {
+    const out = {}; if (!ids.length) return out;
+    (await get(`${TFL}/Line/${ids.slice(0, 25).map(encodeURIComponent).join()}/Status`)).forEach(l => {
+      const on = (l.lineStatuses || []).filter(s => s.statusSeverity !== 10 && (!(s.validityPeriods || []).length || s.validityPeriods.some(v => new Date(v.fromDate) <= when && new Date(v.toDate) >= when))).map(s => ({ level: E.severity(s.statusSeverity), text: s.statusSeverityDescription, reason: text(s.reason) })).sort((a, b) => b.level - a.level)[0];
+      if (on) { const strike = E.STRIKE.test(on.reason); out['bus-' + l.id] = { id: 'bus-' + l.id, bus: true, name: 'Bus ' + l.name, mode: 'bus', level: strike ? Math.max(2, on.level) : on.level, strike, reason: on.reason, text: on.text === 'Special Service' ? /diver/i.test(on.reason) ? 'on diversion' : 'service change' : on.text }; }
+    });
+    return out;
   }
   // How full Tube stations are, 0 to 1 of their own busiest: live for now, the usual pattern for later.
   const kept = {};
@@ -141,10 +157,52 @@
   const STREET = { drive: 'routed-car', taxi: 'routed-car', cycle: 'routed-bike', hire: 'routed-bike', walk: 'routed-foot' };
   // Every sensible way between two points, as guided paths.
   async function ways(mode, a, b) {
-    const r = await get(`https://routing.openstreetmap.de/${STREET[mode]}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&steps=true${mode === 'walk' ? '&alternatives=3' : ''}`);
+    const r = await get(`https://routing.openstreetmap.de/${STREET[mode]}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&steps=true${mode === 'walk' || mode === 'drive' ? '&alternatives=3' : ''}`);
     return r.routes.map(x => root.Nav.parse(x, mode !== 'drive' && mode !== 'taxi')).filter((x, i, l) => !i || x.km < l[0].km * 1.35);
   }
-  async function street(mode, a, b) {
+  // ---- Drives around closed roads, jams and the Congestion Charge zone ----
+  // The router limits how much can be fenced off, so the zone is blocked by two thin barriers and its six bridges, then checked.
+  const CUTS = [[[-0.1245,51.5288],[-0.1241,51.5288],[-0.1241,51.5078],[-0.1245,51.5078],[-0.1245,51.5288]],[[-0.1635,51.5163],[-0.1295,51.5183],[-0.1295,51.5186],[-0.1635,51.5166],[-0.1635,51.5163]]];
+  const BRIDGES = [[51.4946, -.1235], [51.5008, -.1217], [51.5085, -.1168], [51.5096, -.1042], [51.5087, -.0988], [51.5075, -.0877]], RING = [[51.5055, -.0754], [51.508, -.1558]];
+  async function around(a, b, shut, zone, via) {
+    const P = p => ({ lat: p.lat, lon: p.lon }), locations = [P(a), ...(via ? [{ lat: via[0], lon: via[1], type: 'through', radius: 45 }] : []), P(b)];
+    const q = { locations, costing: 'auto', units: 'kilometers', exclude_locations: shut.slice(0, 40).map(P).concat(zone ? BRIDGES.map(x => ({ lat: x[0], lon: x[1] })) : []) }; if (zone) q.exclude_polygons = CUTS;
+    const w = root.Nav.parseV((await get('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(q)), 12000)).trip, decode); w.other = true; return w;
+  }
+  const recent = new Map();
+  // Fastest drive once closures, incidents and (if asked) the charge zone are allowed for. o: { roads, when, prefs }
+  function drive(a, b, o) {
+    const zone = !!(o.prefs || {}).noZone && !E.inZone(a) && !E.inZone(b), dodge = (o.prefs || {}).dodge !== false, roads = dodge ? (o.roads || []).filter(d => root.Nav.live(d, o.when || Date.now())) : [];
+    const key = [a.lat, a.lon, b.lat, b.lon, zone, roads.length, roads.filter(d => d.closed).map(d => d.id).join()].join(), c = recent.get(key);
+    if (c && Date.now() - c.at < 6e4) return c.p;
+    const p = find(a, b, roads, zone); recent.set(key, { at: Date.now(), p }); p.catch(() => recent.delete(key)); if (recent.size > 20) recent.delete(recent.keys().next().value);
+    return p;
+  }
+  async function find(a, b, roads, zone) {
+    const city = E.inLondon(a) && E.inLondon(b), N = root.Nav, bad = roads.filter(d => d.closed), start = { lat: a.lat, lon: a.lon };
+    const mark = w => { // typical time, not empty roads; the two routers assume different speeds
+      w.typ = w.secs * (w.other ? city ? 1.3 : 1.05 : city ? 1.45 : 1.12); w.shut = bad.filter(d => N.meets(d, w) >= 0); w.jam = N.roadDelay(w, roads); w.zone = zone && E.zoneKm(w.path) > .15;
+      w.score = w.typ + w.jam.mins * 60 + w.shut.length * 3600 + (w.zone ? 7200 : 0); return w;
+    };
+    const fair = (x, p) => { if (x.typ < p.typ) { x.score += p.typ - x.typ; x.typ = p.typ; } return x; }; // a detour is never quicker than the way it replaces
+    const best = l => l.reduce((x, y) => y.score < x.score ? y : x), first = (await ways('drive', a, b)).map(mark), plain = first[0]; let all = first, w = best(all);
+    const avoided = new Set(plain.shut);
+    for (let n = 0; n < 2 && (w.shut.length || w.zone || w.jam.mins >= 6); n++) {
+      all.forEach(x => x.shut.forEach(d => avoided.add(d)));
+      const pts = [...avoided].concat(w.jam.mins >= 6 ? w.jam.all : []).filter(d => E.km(d, start) > .06 && E.km(d, b) > .06).flatMap(d => d.pts.length ? [d.pts[0], d.pts[d.pts.length >> 1], d.pts[d.pts.length - 1]] : [d]);
+      const got = await Promise.allSettled((w.zone ? [null, ...RING] : [null]).map(v => around(a, b, pts, zone, v))), more = got.filter(g => g.status === 'fulfilled').map(g => fair(mark(g.value), plain));
+      if (!more.length) break; all = all.concat(more); w = best(all);
+    }
+    w.around = { shut: plain.shut.filter(d => !w.shut.includes(d)).map(d => d.text), zone: zone && plain.zone && !w.zone, jam: plain.jam.what && w !== plain && !w.jam.all.includes(plain.jam.what) ? plain.jam.what.text : '', mins: Math.round((w.typ - plain.typ) / 60) };
+    return w;
+  }
+  async function street(mode, a, b, o) {
+    if ((mode === 'drive' || mode === 'taxi') && o) {
+      const w = await drive(a, b, mode === 'taxi' ? Object.assign({}, o, { prefs: Object.assign({}, o.prefs, { noZone: false }) }) : o), l = E.directLeg(mode, a, b);
+      Object.assign(l, { km: w.km, mins: Math.round(w.typ / 60) + 3, path: w.path, nav: w, steps: w.steps.map(s => s.text), around: w.around });
+      if (w.shut.length) { l.alertLevel = 2; l.alerts = [`Road closed: ${w.shut[0].text}. No way round found.`]; }
+      return l;
+    }
     const all = await ways(mode, a, b), x = all[0], base = E.directLeg(mode, a, b);
     // The router assumes empty roads, so London driving is slowed to typical speeds.
     const slow = STREET[mode] === 'routed-car' ? (E.inLondon(a) && E.inLondon(b) ? 1.45 : 1.12) : 1;
@@ -182,10 +240,11 @@
     const M = o.prefs.modes, d = E.km(a, b), jobs = [], when = o.when, by = o.arriveBy, one = p => p.then(l => [E.finish([l], when, by, { src: 'live', source: 'Street routing' })]);
     const step = o.prefs.stepFree ? { accessibilityPreference: 'StepFreeToVehicle' } : {}, wmin = Math.max(10, Math.round(o.prefs.maxWalk / 4.8 * 60)), walk = { maxWalkingMinutes: Math.min(wmin, 60) };
     const tubes = 'tube,dlr,overground,elizabeth-line,tram';
+    const road = Promise.resolve((M.drive || M.taxi) && o.roads ? o.roads() : []).catch(() => []).then(roads => ({ roads, when, prefs: o.prefs }));
     if (M.walk && d < 12) jobs.push(one(street('walk', a, b)));
     if (M.cycle && d < 60) jobs.push(one(street('cycle', a, b)));
-    if (M.drive) jobs.push(one(street('drive', a, b)));
-    if (M.taxi && d < 60) jobs.push(one(street('taxi', a, b)));
+    if (M.drive) jobs.push(one(road.then(r => street('drive', a, b, r))));
+    if (M.taxi && d < 60) jobs.push(one(road.then(r => street('taxi', a, b, r))));
     if (M.hire && d < 14 && E.inHireArea(a) && E.inHireArea(b)) jobs.push((async () => {
       const [s, e] = await Promise.all([docks(a, 'NbBikes'), docks(b, 'NbEmptyDocks')]);
       if (!s || !e) return [];
@@ -208,5 +267,5 @@
     return { routes, failed: done.filter(x => x.status === 'rejected').length, total: jobs.length };
   }
 
-  root.Live = { crowds, ways, arrivals, lineStops, status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
+  root.Live = { buses, drive, crowds, ways, arrivals, lineStops, status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
 })(typeof window === 'undefined' ? globalThis : window);

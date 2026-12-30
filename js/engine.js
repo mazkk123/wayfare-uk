@@ -16,10 +16,12 @@
   const DEFAULTS = {
     modes: { walk: true, cycle: true, hire: true, tube: true, bus: true, train: true, drive: true, taxi: true },
     priority: 'fastest', maxMins: 0, maxWalk: 2, maxCost: 0, maxKm: 0, maxChanges: 9, stepFree: false,
-    fuel: 17, parking: 10, ulez: false, railcard: false, avoid: []
+    fuel: 17, parking: 10, ulez: false, railcard: false, avoid: [],
+    dodge: true, noZone: false
   };
   const TFL = ['tube', 'dlr', 'overground', 'elizabeth', 'tram'];
-  const CCZ = [[51.5135, -.1595], [51.5195, -.1685], [51.5226, -.157], [51.5255, -.139], [51.5305, -.123], [51.5322, -.1058], [51.5257, -.0875], [51.5235, -.0775], [51.5145, -.0735], [51.5055, -.0754], [51.4945, -.0845], [51.4945, -.1005], [51.486, -.1235], [51.4965, -.1445], [51.5027, -.1527]];
+  // Congestion Charge zone, traced along the Inner Ring Road, which is free to use.
+  const CCZ = [[51.5064,-.1524],[51.5051,-.1519],[51.5033,-.1512],[51.499,-.148],[51.4986,-.143],[51.497,-.1408],[51.4956,-.1421],[51.4946,-.142],[51.4937,-.14],[51.4924,-.1374],[51.491,-.1344],[51.4901,-.1326],[51.4892,-.1307],[51.4884,-.1289],[51.4875,-.1262],[51.4867,-.1232],[51.4859,-.1211],[51.4868,-.1166],[51.4869,-.1145],[51.4885,-.1111],[51.4897,-.1083],[51.4905,-.1066],[51.4912,-.1037],[51.4948,-.101],[51.4962,-.1014],[51.4961,-.0992],[51.4942,-.0925],[51.495,-.0845],[51.4963,-.0825],[51.5002,-.0786],[51.5024,-.0774],[51.5038,-.0765],[51.507,-.0744],[51.509,-.0735],[51.5097,-.0758],[51.5116,-.0758],[51.514,-.0745],[51.5151,-.0737],[51.5169,-.0731],[51.5193,-.0745],[51.5215,-.0757],[51.5228,-.0774],[51.5245,-.08],[51.5259,-.083],[51.5255,-.0876],[51.5275,-.0889],[51.5285,-.0927],[51.5296,-.0971],[51.5303,-.0997],[51.5309,-.1019],[51.5316,-.1048],[51.5317,-.1101],[51.5315,-.113],[51.5312,-.1164],[51.531,-.1199],[51.5305,-.1216],[51.528,-.1289],[51.5275,-.1305],[51.5263,-.1339],[51.5257,-.1357],[51.525,-.1385],[51.5241,-.1423],[51.5241,-.1448],[51.5232,-.1501],[51.523,-.1528],[51.5213,-.1626],[51.5206,-.1654],[51.5181,-.1675],[51.5143,-.1618],[51.5139,-.16],[51.514,-.1578],[51.5128,-.1567],[51.5111,-.156],[51.509,-.1548]];
 
   const rad = Math.PI / 180;
   function km(a, b) {
@@ -33,6 +35,17 @@
   }
   const inLondon = p => p.lat > 51.28 && p.lat < 51.72 && p.lon > -0.56 && p.lon < 0.33;
   const inHireArea = p => p.lat > 51.454 && p.lat < 51.552 && p.lon > -0.236 && p.lon < 0.002;
+  // Inside the zone and clear of the ring road itself.
+  function inZone(p) {
+    if (!inside(p, CCZ)) return false;
+    let m = Infinity;
+    for (let i = 0; i < CCZ.length; i++) {
+      const a = CCZ[i ? i - 1 : CCZ.length - 1], b = CCZ[i], ax = (a[1] - p.lon) * 69200, ay = (a[0] - p.lat) * 110500, dx = (b[1] - a[1]) * 69200, dy = (b[0] - a[0]) * 110500, t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+      m = Math.min(m, Math.hypot(ax + t * dx, ay + t * dy));
+    }
+    return m > 70;
+  }
+  function zoneKm(path) { let t = 0, was = null; path.forEach(q => { const p = { lat: q[0], lon: q[1] }, z = inZone(p); if (was && z && was.z) t += km(was.p, p); was = { p, z }; }); return t; }
   function inside(p, poly) {
     let hit = false;
     for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -221,7 +234,7 @@
     const parts = [], fuel = l.km * .621 * prefs.fuel / 100;
     parts.push(['Fuel or charge', fuel]);
     if (prefs.parking > 0) parts.push(['Parking', +prefs.parking]);
-    const zone = (l.path || []).length > 2 ? l.path.some(p => inside({ lat: p[0], lon: p[1] }, CCZ)) : inside(l.from, CCZ) || inside(l.to, CCZ);
+    const zone = (l.path || []).length > 2 ? zoneKm(l.path) > .15 || inZone(l.from) || inZone(l.to) : inside(l.from, CCZ) || inside(l.to, CCZ);
     if (zone && congestionOn(when)) parts.push(['Congestion Charge', PRICES.congestion]);
     if (prefs.ulez && (inLondon(l.from) || inLondon(l.to))) parts.push(['ULEZ', PRICES.ulez]);
     const c = money(parts.reduce((t, p) => t + p[1], 0), 'est', parts.map(p => `${p[0]} £${p[1].toFixed(2)}`).join(', '));
@@ -337,9 +350,13 @@
     r.level = 0; r.strike = false; r.why = [];
     r.legs.forEach(l => {
       l.level = l.cancelled ? 3 : l.alertLevel || 0;
-      const s = l.line && status && status[l.line];
+      const s = status && status[l.line || l.mode === 'bus' && l.route && 'bus-' + l.route];
       // TfL's own planner already routes around planned part closures, so those are a caution, not a block.
       const lv = s && (r.source === 'TfL' && !s.strike && /part closure|planned closure/i.test(s.text) ? 1 : s.level);
+      if (lv && s.bus && l.halts && /not serv|miss|not stop|closed stop/i.test(s.reason)) { // your own stop is on the list of stops being missed
+        const n = x => ' ' + (String(x).toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ') + ' ').replace(/ station /g, ' ').trim() + ' ', list = n(s.reason), h = [l.halts[0], l.halts[l.halts.length - 1]].find(h => n(h.name).length > 7 && list.includes(n(h.name)));
+        l.missed = h ? h.name : ''; if (h) l.level = 2;
+      }
       if (lv) { l.level = Math.max(l.level, lv); l.lineStatus = s; r.why.push(`${s.name}: ${s.text}`); if (s.strike) r.strike = true; } else l.lineStatus = null;
       if (l.line && avoid && avoid.includes(l.line)) { l.level = 3; r.why.push(`${l.lineName}: you chose to avoid it`); }
       if (l.cancelled) r.why.push(`${l.lineName || 'Service'} cancelled`);
@@ -377,7 +394,9 @@
   }
   function filter(routes, p) {
     const why = r => p.maxMins && (r.total || r.mins) > p.maxMins || p.maxCost && r.cost > p.maxCost || p.maxKm && r.km > p.maxKm || r.walkKm > p.maxWalk + .05 && r.sig !== 'walk' || r.changes > p.maxChanges;
-    return routes.filter(r => !why(r));
+    // Drives that still cut through the charge zone, though neither end is in it.
+    const zoned = r => p.noZone && r.legs.some(l => l.mode === 'drive' && !inZone(l.from) && !inZone(l.to) && (l.path || []).length > 2 && zoneKm(l.path) > .15);
+    return routes.filter(r => !why(r) && !zoned(r));
   }
   const GROUP = { dlr: 'tube', overground: 'tube', elizabeth: 'tube', tram: 'tube', ferry: 'bus', coach: 'bus' };
   function allowed(r, p) { return r.legs.every(l => l.mode === 'walk' && (r.sig !== 'walk' || p.modes.walk) || p.modes[GROUP[l.mode] || l.mode] !== false); }
@@ -399,5 +418,5 @@
     return { list: rate(list, o.prefs, o.arriveBy, o.when), hidden: kept.length - list.length };
   }
 
-  root.Engine = { PRICES, DEFAULTS, TFL, km, inLondon, inHireArea, toPath, uk, fromUk, isPeak, congestionOn, makeNet, tubeLegs, directLeg, trainLeg, offline, custom, finish, summarise, price, severity, STRIKE, disrupt, rate, rank };
+  root.Engine = { CCZ, inZone, zoneKm, PRICES, DEFAULTS, TFL, km, inLondon, inHireArea, toPath, uk, fromUk, isPeak, congestionOn, makeNet, tubeLegs, directLeg, trainLeg, offline, custom, finish, summarise, price, severity, STRIKE, disrupt, rate, rank };
 })(typeof window === 'undefined' ? globalThis : window);
