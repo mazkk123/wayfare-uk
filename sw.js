@@ -1,5 +1,5 @@
 // Offline shell. Map tiles are kept only as you view them, up to a limit; nothing is bulk downloaded.
-const V = 'wayfare-3', TILES = 'wayfare-tiles', MAX = 900;
+const V = 'wayfare-4', TILES = 'wayfare-tiles', MAX = 900;
 const SHELL = ['./', 'index.html', 'app.css', 'js/engine.js', 'js/live.js', 'js/track.js', 'js/app.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'vendor/instrument-sans.woff2', 'data/rail.json', 'data/tube.json', 'data/thames.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x !== V && x !== TILES).map(x => caches.delete(x)))).then(() => self.clients.claim())));

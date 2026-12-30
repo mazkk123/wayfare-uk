@@ -387,12 +387,13 @@
   function rank(routes, o) { // routes -> { list, hidden }
     const seen = {}, kept = [];
     routes.forEach(r => { summarise(r); r.total = 0; if (o.when && !o.arriveBy) r.total = Math.max(r.mins, Math.round((r.arr - o.when) / 6e4)); if (o.net) zones(r, o.net); disrupt(r, o.status, o.prefs.avoid); price(r, o.prefs); });
-    routes.filter(r => allowed(r, o.prefs)).sort((a, b) => (a.src === 'offline') - (b.src === 'offline') || a.mins - b.mins).forEach(r => {
+    routes.filter(r => allowed(r, o.prefs)).sort((a, b) => (a.src === 'offline') - (b.src === 'offline') || (a.total || a.mins) - (b.total || b.mins) || a.mins - b.mins).forEach(r => {
       const bike = r.legs.find(l => l.mode === 'cycle');
       if (bike && r.legs.length > 1 && bike.mins < 4) return; // not worth unlocking a bike for
       // Offline, two lines sharing the same track and stops are one choice.
       const key = r.src === 'offline' ? r.legs.filter(RIDE).map(l => l.mode + l.from.name + l.to.name).join() : r.sig;
-      if (!seen[key]) { seen[key] = 1; kept.push(r); }
+      if (!seen[key]) { seen[key] = r; r.also = []; kept.push(r); }
+      else if (r.src === seen[key].src) { const l = r.legs.find(x => x.line || x.halts); if (l) seen[key].also.push(+l.dep); } // same route, another departure
     });
     const list = filter(kept, o.prefs);
     return { list: rate(list, o.prefs, o.arriveBy, o.when), hidden: kept.length - list.length };
