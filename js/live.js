@@ -39,6 +39,19 @@
       return p && { lat: p.lat, lon: p.lon, severity: d.severity || '', category: d.category || '', text: text(d.location), detail: text(d.currentUpdate || d.comments), closed: /clos/i.test((d.comments || '') + (d.currentUpdate || '')) };
     }).filter(Boolean);
   }
+  // How full Tube stations are, 0 to 1 of their own busiest: live for now, the usual pattern for later.
+  const kept = {};
+  async function crowds(ids, when) {
+    const now = Math.abs(when - Date.now()) < 18e5, day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', weekday: 'short' }).format(when), u = E.uk(when), out = {};
+    await Promise.allSettled(ids.map(async id => {
+      const k = id + (now ? '' : day), c = kept[k];
+      if (!c || now && Date.now() - c.at > 24e4) kept[k] = { at: Date.now(), r: get(`${TFL}/crowding/${id}/${now ? 'Live' : day}`, 9000) };
+      let r; try { r = await kept[k].r; } catch (e) { delete kept[k]; throw e; }
+      if (now) { if (r.dataAvailable) out[id] = r.percentageOfBaseline; return; }
+      const q = u.h + ':' + String(Math.floor(u.mi / 15) * 15).padStart(2, '0'), band = (r.timeBands || []).find(x => x.timeBand.startsWith(q)); if (band) out[id] = band.percentageOfBaseLine;
+    }));
+    return out;
+  }
   const arrivals = line => get(`${TFL}/Line/${line}/Arrivals`, 12000);
   const lineStops = async line => (await get(`${TFL}/Line/${line}/StopPoints`)).map(s => ({ ids: [s.id, s.naptanId, s.stationNaptan, s.parentId].filter(Boolean), name: clean(s.commonName), lat: s.lat, lon: s.lon }));
   async function docks(p, field) {
@@ -126,17 +139,18 @@
 
   // ---- Streets: driving, cycling and walking ----
   const STREET = { drive: 'routed-car', taxi: 'routed-car', cycle: 'routed-bike', hire: 'routed-bike', walk: 'routed-foot' };
+  // Every sensible way between two points, as guided paths.
+  async function ways(mode, a, b) {
+    const r = await get(`https://routing.openstreetmap.de/${STREET[mode]}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&steps=true${mode === 'walk' ? '&alternatives=3' : ''}`);
+    return r.routes.map(x => root.Nav.parse(x, mode !== 'drive' && mode !== 'taxi')).filter((x, i, l) => !i || x.km < l[0].km * 1.35);
+  }
   async function street(mode, a, b) {
-    const r = await get(`https://routing.openstreetmap.de/${STREET[mode]}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=full&geometries=geojson&steps=true`);
-    const x = r.routes[0], base = E.directLeg(mode, a, b), roads = x.legs[0].steps.map(s => {
-      const t = s.maneuver.type, m = s.maneuver.modifier, on = s.name || s.ref;
-      return on && t !== 'arrive' ? `${t === 'depart' ? 'Start on' : m && m !== 'straight' ? 'Go ' + m + ' onto' : 'Continue on'} ${on}` : '';
-    }).filter((s, i, l) => s && s !== l[i - 1]);
+    const all = await ways(mode, a, b), x = all[0], base = E.directLeg(mode, a, b);
     // The router assumes empty roads, so London driving is slowed to typical speeds.
     const slow = STREET[mode] === 'routed-car' ? (E.inLondon(a) && E.inLondon(b) ? 1.45 : 1.12) : 1;
-    base.km = x.distance / 1000;
-    base.mins = mode === 'cycle' || mode === 'hire' ? Math.round(base.km / 15 * 60) + 2 : mode === 'walk' ? Math.round(base.km / 4.8 * 60) : Math.round(x.duration * slow / 60) + 3;
-    base.path = x.geometry.coordinates.map(p => [p[1], p[0]]); base.steps = roads;
+    base.km = x.km;
+    base.mins = mode === 'cycle' || mode === 'hire' ? Math.round(base.km / 15 * 60) + 2 : mode === 'walk' ? Math.round(base.km / 4.8 * 60) : Math.round(x.secs * slow / 60) + 3;
+    base.path = x.path; base.nav = x; if (all.length > 1) base.alts = all;
     return base;
   }
 
@@ -194,5 +208,5 @@
     return { routes, failed: done.filter(x => x.status === 'rejected').length, total: jobs.length };
   }
 
-  root.Live = { arrivals, lineStops, status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
+  root.Live = { crowds, ways, arrivals, lineStops, status, roads, plan, street, geocode, tfl, nation, tflJourney, nationJourney, decode, get };
 })(typeof window === 'undefined' ? globalThis : window);

@@ -32,3 +32,23 @@ require('../js/track.js');
   assert.equal(Track.departures(l, branch.concat({ vehicleId: '5', naptanId: 'x', stationName: 'Elsewhere', expectedArrival: new Date(T0 + 3e5).toISOString() })).length, 0, 'other branch ignored');
   console.log('stop tracking tests pass');
 }
+
+// Directions and crowds
+require('../js/nav.js');
+{
+  const N = Nav, st = (type, modifier, name, distance, x) => ({ name, distance, maneuver: Object.assign({ type, modifier, bearing_after: 90 }, x) }), k = 1 / 69.2; // about 1 km east-west per k degrees here
+  const n = N.parse({ distance: 1100, duration: 800, geometry: { coordinates: [[0, 51.5], [.00720, 51.5], [.00720, 51.5054]] }, legs: [{ steps: [st('depart', '', 'High Street', 300), st('new name', 'straight', 'Low Street', 200), st('turn', 'left', 'Mill Lane', 600), st('arrive', '', '', 0)] }] });
+  assert.deepEqual(n.steps.map(s => s.text), ['Head east on High Street', 'Turn left onto Mill Lane', 'You have arrived']);
+  let a = N.at(n, { lat: 51.5, lon: .0066 }, 0); assert(a.i === 1 && a.to > 30 && a.to < 60 && a.d < 5 && Math.abs(a.dir - 90) < 1, 'before the turn');
+  let c = N.cue(n, a, 'walk', 1, null); assert(/^In \d+ metres, turn left onto Mill Lane$/.test(c.text)); assert.equal(N.cue(n, a, 'walk', 1, c), null, 'said once');
+  a = N.at(n, { lat: 51.502, lon: .0072 }, a.s); assert(a.i === 2 && a.left < 450, 'after the turn'); assert(N.at(n, { lat: 51.51, lon: 0 }, 0).d > 500, 'off the path');
+  assert.equal(N.far(1609, 'drive', true), '1 mile'); assert.equal(N.far(120, 'walk'), '120 m');
+  const T0 = +at, A = { name: 'A', lat: 51.5, lon: 0 }, B = { name: 'B', lat: 51.5, lon: .0144 }, walk = () => Object.assign(E.directLeg('walk', A, B), { path: [[51.5, 0], [51.5, .0144]], km: 1 }), spot = b => [{ name: 'Mid', lat: 51.5, lon: .0072, b }];
+  const make = () => E.finish([walk()], new Date(T0), null, { src: 'live' }), r = make(), base = r.mins;
+  N.apply(r, spot(.95), [], { when: T0 }); assert(r.mins > base && r.slow === r.mins - base && r.slowBy === 'Mid', 'crowd slows a walk');
+  N.apply(r, spot(.2), [], { when: T0 }); assert(r.mins === base && r.slow === 0, 'and clears again');
+  N.apply(r, spot(.95), [], { when: T0, arriveBy: new Date(T0) }); assert(+r.arr === r.plan.arr && +r.dep < r.plan.dep, 'arrive by: leave earlier');
+  const d = E.finish([Object.assign(E.directLeg('drive', A, B), { path: [[51.5, 0], [51.5, .0144]] })], new Date(T0), null, { src: 'live' }), dm = d.mins;
+  N.apply(d, [], [{ lat: 51.5, lon: .005, severity: 'Serious', text: 'A1', detail: '' }], { when: T0 }); assert.equal(d.mins, dm + 6, 'incident on a drive');
+  console.log('directions and crowd tests pass');
+}
