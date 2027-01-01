@@ -93,6 +93,9 @@
     return workday(u) ? u.mins >= 420 && u.mins < 1080 : u.mins >= 720 && u.mins < 1080;
   }
 
+  // Walking speed for every estimate: typical unless the person has typed or measured their own.
+  const pace = { kmh: 4.8, own: false };
+  function setPace(v) { const ok = v >= 1.5 && v <= 9; pace.kmh = ok ? v : 4.8; pace.own = ok; }
   // ---- Legs ----
   const pt = p => ({ name: p.name, lat: p.lat, lon: p.lon, crs: p.crs, zone: p.zone });
   function leg(mode, a, b, mins, dist, extra) {
@@ -100,7 +103,7 @@
   }
   function directLeg(mode, a, b) {
     const d = km(a, b);
-    if (mode === 'walk') return leg('walk', a, b, d * 1.25 / 4.8 * 60, d * 1.25);
+    if (mode === 'walk') return leg('walk', a, b, d * 1.25 / pace.kmh * 60, d * 1.25);
     if (mode === 'cycle' || mode === 'hire') return leg(mode, a, b, d * 1.25 / 15 * 60 + 2, d * 1.25);
     const r = d * 1.32, city = inLondon(a) && inLondon(b);
     const v = city ? Math.min(32, 14 + r * .8) : Math.min(88, 26 + r * .7);
@@ -129,7 +132,7 @@
       st[a].lines.forEach(x => st[a].lines.forEach(y => { if (x !== y) link(a + '|' + x, a + '|' + y, 5, null); }));
       ids.forEach(b => {
         const d = a !== b && Math.abs(st[a].lat - st[b].lat) < .005 ? km(st[a], st[b]) : 9;
-        if (d < .4) st[a].lines.forEach(x => st[b].lines.forEach(y => { if (x !== y) link(a + '|' + x, b + '|' + y, 4 + d * 1.25 / 4.8 * 60, null); }));
+        if (d < .4) st[a].lines.forEach(x => st[b].lines.forEach(y => { if (x !== y) link(a + '|' + x, b + '|' + y, 4 + d * 1.25 / pace.kmh * 60, null); }));
       });
     });
     return { st, adj, lines: tube.lines };
@@ -418,5 +421,5 @@
     return { list: rate(list, o.prefs, o.arriveBy, o.when), hidden: kept.length - list.length };
   }
 
-  root.Engine = { CCZ, inZone, zoneKm, PRICES, DEFAULTS, TFL, km, inLondon, inHireArea, toPath, uk, fromUk, isPeak, congestionOn, makeNet, tubeLegs, directLeg, trainLeg, offline, custom, finish, summarise, price, severity, STRIKE, disrupt, rate, rank };
+  root.Engine = { pace, setPace, CCZ, inZone, zoneKm, PRICES, DEFAULTS, TFL, km, inLondon, inHireArea, toPath, uk, fromUk, isPeak, congestionOn, makeNet, tubeLegs, directLeg, trainLeg, offline, custom, finish, summarise, price, severity, STRIKE, disrupt, rate, rank };
 })(typeof window === 'undefined' ? globalThis : window);

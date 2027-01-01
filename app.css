@@ -139,6 +139,9 @@ details>summary::before{content:"";width:8px;height:8px;border:solid currentColo
 .via{display:flex;align-items:center;gap:10px;padding:6px 0 6px 20px;margin-left:18px;border-left:3px dotted var(--line)}
 select,input{height:46px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px;font-size:16px;max-width:100%}
 input[type=range]{border:0;padding:0;background:none}
+.foot1 small{white-space:normal!important}
+.foot1{margin-top:10px;padding-left:0!important}
+#ask details{margin:12px 0}#ask summary{min-height:44px;display:flex;align-items:center;font-weight:600}
 .set{display:grid;grid-template-columns:minmax(0,1fr) 116px;gap:6px 12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}.set input{width:100%}.set small{display:block;font-size:13px}
 .check{display:flex;align-items:center;gap:12px;min-height:48px}.check input{width:24px;height:24px;margin:0;accent-color:light-dark(#17181a,#ffd60a);flex:none;order:9;margin-left:auto}
 .range{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;padding:6px 0}.range input{grid-column:1/-1;width:100%;height:36px;accent-color:light-dark(#17181a,#ffd60a)}

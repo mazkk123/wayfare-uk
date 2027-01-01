@@ -65,3 +65,16 @@ require('../js/nav.js');
   let q = E.disrupt({ legs: [bus] }, st, []); assert(q.level === 2 && bus.missed === 'Sloane Square Station', 'your stop is missed'); bus.halts[0].name = 'Elsewhere Road'; q = E.disrupt({ legs: [bus] }, st, []); assert(q.level === 1 && !bus.missed);
   console.log('closure, zone and diversion tests pass');
 }
+
+// Walking pace
+{
+  const run = (v, n, o) => { let w = null, lat = 51.5, at = 0; for (let i = 0; i < n; i++) { w = Nav.stride(w, Object.assign({ lat, lon: 0, acc: 8, at }, o)); lat += v * 5 / 111195; at += 5000; } return w; };
+  const w = run(1.4, 120); assert(Math.abs(w.m / w.s - 1.4) < .05 && Nav.counts(w), 'steady walk'); assert(!Nav.counts(run(8, 120)), 'a bus is not a walk'); assert(!Nav.counts(run(1.4, 120, { acc: 90 })), 'poor signal'); assert(!Nav.counts(run(0, 200)), 'standing still');
+  assert.equal(Nav.paceOf([]), null); assert(!Nav.paceOf([{ m: 400, s: 300 }]).ready); const p = Nav.paceOf([{ m: 700, s: 500 }, { m: 500, s: 400 }]); assert(p.ready && Math.abs(p.kmh - 4.8) < .01);
+  const A = { lat: 51.5, lon: 0 }, B = { lat: 51.52, lon: 0 }, was = E.directLeg('walk', A, B).mins; E.setPace(2.4); assert(Math.abs(E.directLeg('walk', A, B).mins - was * 2) <= 1);
+  const mk = () => { const t = +at, L = (mode, a, m, x) => Object.assign({ mode, mins: m, km: 1, wait: 0, path: [], from: A, to: B, dep: new Date(t + a * 6e4), arr: new Date(t + (a + m) * 6e4) }, x); return { dep: new Date(t), arr: new Date(t + 40 * 6e4), legs: [L('walk', 0, 10, { nominal: 4.8 }), L('tube', 10, 20), L('walk', 30, 10, { nominal: 4.8 })] }; };
+  let r = Nav.apply(mk(), [], [], { when: +at - 36e5 }); assert.equal((at - r.dep) / 6e4, 10, 'leave earlier'); assert.equal((r.arr - at) / 6e4, 50);
+  E.setPace(6); r = Nav.apply(mk(), [], [], { when: +at }); assert.equal((r.dep - at) / 6e4, 2, 'leave later'); assert.equal((r.arr - at) / 6e4, 38); assert.equal(r.mins, 36);
+  E.setPace(0); assert.equal(E.pace.kmh, 4.8); r = Nav.apply(mk(), [], [], { when: +at }); assert.equal(r.mins, 40);
+  console.log('walking pace tests pass');
+}

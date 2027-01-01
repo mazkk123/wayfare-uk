@@ -207,7 +207,7 @@
     // The router assumes empty roads, so London driving is slowed to typical speeds.
     const slow = STREET[mode] === 'routed-car' ? (E.inLondon(a) && E.inLondon(b) ? 1.45 : 1.12) : 1;
     base.km = x.km;
-    base.mins = mode === 'cycle' || mode === 'hire' ? Math.round(base.km / 15 * 60) + 2 : mode === 'walk' ? Math.round(base.km / 4.8 * 60) : Math.round(x.secs * slow / 60) + 3;
+    base.mins = mode === 'cycle' || mode === 'hire' ? Math.round(base.km / 15 * 60) + 2 : mode === 'walk' ? Math.round(base.km / E.pace.kmh * 60) : Math.round(x.secs * slow / 60) + 3;
     base.path = x.path; base.nav = x; if (all.length > 1) base.alts = all;
     return base;
   }
@@ -238,7 +238,11 @@
 
   async function plan(a, b, o) {
     const M = o.prefs.modes, d = E.km(a, b), jobs = [], when = o.when, by = o.arriveBy, one = p => p.then(l => [E.finish([l], when, by, { src: 'live', source: 'Street routing' })]);
-    const step = o.prefs.stepFree ? { accessibilityPreference: 'StepFreeToVehicle' } : {}, wmin = Math.max(10, Math.round(o.prefs.maxWalk / 4.8 * 60)), walk = { maxWalkingMinutes: Math.min(wmin, 60) };
+    const step = o.prefs.stepFree ? { accessibilityPreference: 'StepFreeToVehicle' } : {}, wmin = Math.max(10, Math.round(o.prefs.maxWalk / E.pace.kmh * 60)), walk = { maxWalkingMinutes: Math.min(wmin, 60) };
+    // TfL only knows three walking speeds. The nearest is asked for and the rest is corrected in Nav.apply.
+    const near = !E.pace.own ? null : E.pace.kmh < 4.1 ? ['Slow', 3.5] : E.pace.kmh > 5.3 ? ['Fast', 5.8] : ['Average', 4.8], foot = near ? { walkingSpeed: near[0] } : {};
+    const mine = p => p.then(rs => { if (near) rs.forEach(r => r.legs.forEach(l => { if (l.mode === 'walk') l.nominal = near[1]; })); return rs; });
+    Object.assign(walk, foot);
     const tubes = 'tube,dlr,overground,elizabeth-line,tram';
     const road = Promise.resolve((M.drive || M.taxi) && o.roads ? o.roads() : []).catch(() => []).then(roads => ({ roads, when, prefs: o.prefs }));
     if (M.walk && d < 12) jobs.push(one(street('walk', a, b)));
@@ -254,12 +258,12 @@
     })());
     if (E.inLondon(a) && E.inLondon(b)) {
       const all = [M.tube && tubes, M.bus && 'bus', M.train && 'national-rail'].filter(Boolean).join(',');
-      if (all) jobs.push(tfl(a, b, when, by, all + ',walking', Object.assign({}, walk, step)));
-      if (M.tube) jobs.push(tfl(a, b, when, by, tubes + ',walking', Object.assign({}, walk, step)));
-      if (M.bus) jobs.push(tfl(a, b, when, by, 'bus,walking', Object.assign({}, walk, step)));
-      if (M.cycle && (M.tube || M.train)) jobs.push(tfl(a, b, when, by, [M.tube && tubes, M.train && 'national-rail', 'cycle', 'walking'].filter(Boolean).join(','), { cyclePreference: 'LeaveAtStation' }));
+      if (all) jobs.push(mine(tfl(a, b, when, by, all + ',walking', Object.assign({}, walk, step))));
+      if (M.tube) jobs.push(mine(tfl(a, b, when, by, tubes + ',walking', Object.assign({}, walk, step))));
+      if (M.bus) jobs.push(mine(tfl(a, b, when, by, 'bus,walking', Object.assign({}, walk, step))));
+      if (M.cycle && (M.tube || M.train)) jobs.push(mine(tfl(a, b, when, by, [M.tube && tubes, M.train && 'national-rail', 'cycle', 'walking'].filter(Boolean).join(','), Object.assign({ cyclePreference: 'LeaveAtStation' }, foot))));
     } else {
-      const wheel = o.prefs.stepFree ? { pedestrianProfile: 'WHEELCHAIR' } : {}, w = { maxPreTransitTime: wmin * 60, maxPostTransitTime: wmin * 60 };
+      const wheel = Object.assign(o.prefs.stepFree ? { pedestrianProfile: 'WHEELCHAIR' } : {}, E.pace.own ? { pedestrianSpeed: (E.pace.kmh / 3.6).toFixed(2) } : {}), w = { maxPreTransitTime: wmin * 60, maxPostTransitTime: wmin * 60 };
       jobs.push(nation(a, b, when, by, o.rail, Object.assign({}, w, wheel)));
       if (M.cycle) jobs.push(nation(a, b, when, by, o.rail, Object.assign({ preTransitModes: 'BIKE', maxPreTransitTime: 1800, numItineraries: 3 }, wheel)));
     }

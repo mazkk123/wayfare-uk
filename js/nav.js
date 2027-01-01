@@ -105,7 +105,7 @@
       for (let k = 0; k < n; k++) {
         const f = (k + .5) / n, p = { lat: path[i - 1][0] + (path[i][0] - path[i - 1][0]) * f, lon: path[i - 1][1] + (path[i][1] - path[i - 1][1]) * f }; let b = 0, w = null;
         near.forEach(s => { const m = E.km(p, s) * 1000, v = s.b * Math.max(0, Math.min(1, 1 - (m - 120) / 200)); if (v > b) { b = v; w = s; } });
-        if (b > .45) { const loss = Math.min(.4, (b - .45) * .75), t = len / 80 * (1 / (1 - loss) - 1); extra += t; if (!top || w.b > top.b) top = w; }
+        if (b > .45) { const loss = Math.min(.4, (b - .45) * .75), t = len / (E.pace.kmh * 1000 / 60) * (1 / (1 - loss) - 1); extra += t; if (!top || w.b > top.b) top = w; }
       }
     }
     return { mins: extra, top, near };
@@ -121,12 +121,14 @@
   // Adds crowd and road delays to a route's times. Safe to run again with newer readings: it starts from the planned times.
   function apply(r, spots, roads, o) {
     const first = !r.plan; if (first) { r.plan = { dep: +r.dep, arr: +r.arr }; r.legs.forEach(l => { l.plan = { dep: +l.dep, arr: +l.arr, mins: l.mins, wait: l.wait || 0 }; }); }
-    const seen = []; let ride = r.legs.findIndex(l => !STREET.includes(l.mode)), pre = 0, total = 0;
+    const seen = []; let ride = r.legs.findIndex(l => !STREET.includes(l.mode)), pre = 0, total = 0, fix = 0, tail = 0;
     r.legs.forEach((l, i) => {
       l.crowd = null; l.extra = 0; l.tight = false; l.queue = 0;
+      l.fix = l.mode === 'walk' && l.nominal ? Math.max(1 - l.plan.mins, Math.round(l.plan.mins * (l.nominal / E.pace.kmh - 1))) : 0; // your pace, not the planner's
+      if (l.fix) { fix++; if (ride < 0 || i < ride) pre += l.fix; if (l.fix < 0 && i > 0 && i === r.legs.length - 1) tail = l.fix; }
       if (l.mode === 'walk') {
         // Between two like-for-like streets, take the quieter one.
-        if (l.alts) { const best = l.alts.map(a => [a.km / 4.8 * 60 + walkCrowd(a.path, a.km, spots).mins, a]).sort((a, b) => a[0] - b[0])[0][1]; l.quieter = best !== l.alts[0]; l.nav = best; l.path = best.path; l.km = best.km; l.plan.mins = Math.max(1, Math.round(best.km / 4.8 * 60)); }
+        if (l.alts) { const best = l.alts.map(a => [a.km / E.pace.kmh * 60 + walkCrowd(a.path, a.km, spots).mins, a]).sort((a, b) => a[0] - b[0])[0][1]; l.quieter = best !== l.alts[0]; l.nav = best; l.path = best.path; l.km = best.km; l.plan.mins = Math.max(1, Math.round(best.km / E.pace.kmh * 60)); }
         const c = walkCrowd(l.path, l.km, spots); l.extra = Math.round(c.mins); if (c.top) l.crowd = c.top; seen.push(...c.near.filter(s => E.km(s, l.from) < .25 || E.km(s, l.to) < .25 || s === c.top));
       } else if (TRAINS.includes(l.mode)) {
         const s = spots.filter(x => E.km(x, l.from) < .2).sort((a, b) => E.km(a, l.from) - E.km(b, l.from))[0];
@@ -137,11 +139,11 @@
     r.crowds = [...new Set(seen)].sort((a, b) => b.b - a.b).slice(0, 4).map(s => ({ name: s.name, b: s.b }));
     r.slow = total; r.slowBy = r.legs.map(l => l.jam ? l.jam.text : l.crowd && l.crowd.name).filter(Boolean)[0] || '';
     // Leave earlier for a slow walk to the station if there is time, otherwise it pushes everything back.
-    const lead = ride >= 0 || o.arriveBy ? Math.min(pre * 6e4, o.arriveBy ? Infinity : Math.max(0, r.plan.dep - o.when)) : 0;
+    const lead = pre < 0 ? (ride >= 0 ? pre * 6e4 : 0) : ride >= 0 || o.arriveBy ? Math.min(pre * 6e4, o.arriveBy ? Infinity : Math.max(0, r.plan.dep - o.when)) : 0;
     let t = r.plan.dep - lead;
     r.legs.forEach((l, i) => {
       const p = l.plan;
-      if (STREET.includes(l.mode)) { l.wait = i ? p.wait : 0; l.mins = p.mins + l.extra; t += l.wait * 6e4; l.dep = new Date(t); }
+      if (STREET.includes(l.mode)) { l.wait = i ? p.wait : 0; l.mins = p.mins + l.extra + l.fix; t += l.wait * 6e4; l.dep = new Date(t); }
       else {
         const ready = t + l.queue * 6e4; let go = Math.max(ready, p.dep);
         if (ready > p.dep + 3e4 && l.mode === 'train') { l.tight = true; go = p.dep; } // a timetabled train will not wait
@@ -149,10 +151,27 @@
       }
       t += l.mins * 6e4; l.arr = new Date(t);
     });
-    r.arr = total ? new Date(Math.max(t, r.plan.arr)) : new Date(r.plan.arr); r.dep = new Date(r.plan.dep - lead);
+    r.arr = total || fix ? new Date(Math.max(t, r.plan.arr + tail * 6e4)) : new Date(r.plan.arr); r.dep = new Date(r.plan.dep - lead);
     if (o.arriveBy && +r.arr > r.plan.arr && !r.legs.some(l => l.mode === 'train')) { const b = r.arr - r.plan.arr; r.arr = new Date(r.plan.arr); r.dep = new Date(r.dep - b); r.legs.forEach(l => { l.dep = new Date(l.dep - b); l.arr = new Date(l.arr - b); }); }
     r.mins = Math.round((r.arr - r.dep) / 6e4);
     return r;
   }
-  root.Nav = { parse, parseV, meets, live, at, far, cue, apply, walkCrowd, roadDelay, label: LABEL, TRAINS, STREET };
+  // ---- Your walking pace, from your own walks ----
+  // Adds one position to a walk. Short pauses such as crossings count, long stops and gaps in tracking do not.
+  function stride(w, f) { // f: { lat, lon, acc, at } with at in milliseconds
+    if (!w) w = { m: 0, s: 0, a: null, last: 0 };
+    if (f.acc > 30) return w;
+    const gap = (f.at - w.last) / 1000; w.last = f.at;
+    if (!w.a || gap > 45) { w.a = f; return w; }
+    const d = E.km(w.a, f) * 1000, t = (f.at - w.a.at) / 1000; if (t <= 0) return w;
+    if (d < Math.max(15, f.acc)) { if (t > 90) w.a = f; return w; }
+    if (d / t <= 2.7) { w.m += d; w.s += t; } // anything faster is a bus, a bike or a GPS jump
+    w.a = f; return w;
+  }
+  const counts = w => !!w && w.m >= 250 && w.s >= 120 && w.m / w.s * 3.6 >= 1.5;
+  function paceOf(walks) { // null until there is enough to go on
+    const l = (walks || []).slice(0, 20), m = l.reduce((t, w) => t + w.m, 0), s = l.reduce((t, w) => t + w.s, 0);
+    return !l.length ? null : { n: l.length, kmh: m / s * 3.6, km: m / l.length / 1000, mins: s / l.length / 60, ready: l.length >= 2 && m >= 1000 };
+  }
+  root.Nav = { stride, counts, paceOf, parse, parseV, meets, live, at, far, cue, apply, walkCrowd, roadDelay, label: LABEL, TRAINS, STREET };
 })(typeof window === 'undefined' ? globalThis : window);

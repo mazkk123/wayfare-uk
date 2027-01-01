@@ -34,6 +34,7 @@ const dist = k => k < 1 ? Math.round(k * 100) * 10 + ' m' : k.toFixed(k < 10 ? 1
 
 // ---- State ----
 const saved = store.get('prefs', {}), prefs = Object.assign({}, E.DEFAULTS, saved, { modes: Object.assign({}, E.DEFAULTS.modes, saved.modes) });
+if (prefs.learn == null) prefs.learn = true;
 const EX = { from: { name: "King's Cross St. Pancras", lat: 51.5308, lon: -.1238 }, to: { name: 'Cutty Sark, Greenwich', lat: 51.4828, lon: -.0096 } };
 const last = store.get('last', null); // saved by earlier versions
 const S = {
@@ -122,6 +123,36 @@ function drawRoads() {
 }
 map.on('zoomend', () => drawRoads());
 
+// ---- Your walking ----
+// Typed figures win, then what your own walks show, then a typical 4.8 km/h. All of it stays on this phone.
+const walked = () => Nav.paceOf(store.get('walks', []));
+function myPace() { const w = walked(); E.setPace(prefs.pace > 0 ? prefs.pace : prefs.learn && w && w.ready ? w.kmh : 0); return E.pace.kmh; }
+const paceFrom = () => prefs.pace > 0 ? 'your speed' : E.pace.own ? 'from your last ' + walked().n + ' walks' : 'a typical speed';
+const showPace = v => (prefs.mph ? v / 1.609 : v).toFixed(1) + (prefs.mph ? ' mph' : ' km/h');
+const stepsIn = km => prefs.step > 0 ? 'about ' + Math.max(10, Math.round(km * 1e5 / prefs.step / 10) * 10).toLocaleString('en-GB') + ' steps' : '';
+function footsteps() {
+  const T = S.trip, l = T && T.route.legs[T.leg], w = S.walk;
+  if (w && (!l || w.T !== T || w.leg !== T.leg)) endWalk();
+  if (prefs.learn && l && l.mode === 'walk') { S.walk = Nav.stride(S.walk, S.pos); S.walk.T = T; S.walk.leg = T.leg; }
+}
+function endWalk() {
+  const w = S.walk; S.walk = null; if (!Nav.counts(w)) return;
+  store.set('walks', [{ m: Math.round(w.m), s: Math.round(w.s), at: Date.now() }].concat(store.get('walks', [])).slice(0, 40)); myPace();
+}
+const uses = () => `Times use <b>${showPace(E.pace.kmh)}</b>, ${paceFrom()}.`;
+function paceSheet() {
+  const w = walked(), sp = prefs.pace > 0 ? (prefs.mph ? prefs.pace / 1.609 : prefs.pace).toFixed(1) : '';
+  return `<h2 tabindex="-1" autofocus>Your walking</h2><p id="uses" style="margin:6px 0 12px">${uses()}</p>
+  <label class="set" for="pace"><span>Walking speed<small>Leave empty to use your measured walks</small></span><input type="number" inputmode="decimal" id="pace" min="0" step="0.1" placeholder="${E.pace.own && !sp ? showPace(E.pace.kmh).split(' ')[0] : ''}" value="${sp}"></label>
+  <div class="seg" role="group" aria-label="Speed unit">${[[0, 'km/h'], [1, 'mph']].map(([v, t]) => btn('unit', t, 'x', `data-v="${v}" aria-pressed="${!!prefs.mph === !!v}"`)).join('')}</div>
+  <label class="set" for="step" style="margin-top:12px"><span>Step length in cm<small>Shows how many steps each walk takes</small></span><input type="number" inputmode="decimal" id="step" min="0" step="1" value="${prefs.step || ''}"></label>
+  <details><summary>Find these in the iPhone Health app</summary><ol style="padding-left:20px;margin:0"><li>Open Health and search for Walking Speed.</li><li>Copy the average for the last month.</li><li>Do the same for Walking Step Length.</li></ol><p class="soft">Apple does not let websites read Health, so they need typing in once.</p></details>
+  <label class="check"><span>Learn from my walks<small>Uses location during journeys you start here. Only distance, time and date are kept, on this phone.</small></span><input type="checkbox" id="learn" data-c="learn" ${prefs.learn ? 'checked' : ''}></label>
+  ${w ? `<p>Your last ${w.n === 1 ? 'walk' : w.n + ' walks'}: on average ${dist(w.km)} in ${dur(Math.max(1, Math.round(w.mins)))}, at ${showPace(w.kmh)}.${w.ready ? '' : ' Used once you have done two walks and 1 km in total.'}</p>${btn('nowalks', 'Delete my walks')}` : '<p class="soft">No walks measured yet. Start a journey with a walk of about 5 minutes or more, and keep the app open.</p>'}`;
+}
+
+myPace();
+
 // ---- Location ----
 function gotPos(c) {
   const nl = guided(), nv = nl && S.trip.nav, face = c.heading != null && !isNaN(c.heading) && c.speed > .7 ? c.heading : nv && nv.d < 40 ? nv.dir : null; S.speed = c.speed || 0;
@@ -203,8 +234,8 @@ async function slow(routes, t) {
   if (!navigator.onLine || !routes.length) return false;
   try {
     const now = Math.abs(t.when - Date.now()) < 36e5, drive = routes.some(r => r.legs.some(l => (l.mode === 'drive' || l.mode === 'taxi') && (E.inLondon(l.from) || E.inLondon(l.to))));
-    const [sp, rd] = await Promise.all([spotsFor(routes.flatMap(r => r.legs), t.when), now && drive ? roadsNow() : []]);
-    routes.forEach(r => { if (r.src !== 'offline') Nav.apply(r, sp, rd, { when: +t.when, arriveBy: t.arriveBy }); r.usual = !now; }); return sp.length > 0 || rd.length > 0;
+    const [sp, rd] = await Promise.all([spotsFor(routes.flatMap(r => r.legs), t.when).catch(() => []), now && drive ? roadsNow() : []]);
+    routes.forEach(r => { if (r.src !== 'offline') Nav.apply(r, sp, rd, { when: +t.when, arriveBy: t.arriveBy }); r.usual = !now; }); return sp.length > 0 || rd.length > 0 || E.pace.own;
   } catch (e) { return false; }
 }
 const aroundNote = r => r.legs.filter(l => l.around && l.mode !== 'taxi' || l.around && r.legs.length === 1).map(l => { const a = l.around, t = [a.shut.length && 'closed ' + road1(a.shut[0]) + (a.shut.length > 1 ? ` and ${a.shut.length - 1} more` : ''), a.jam && 'delays at ' + road1(a.jam), a.zone && 'the Congestion Charge zone'].filter(Boolean); return t.length ? `<span class="good">${ic('drive')}<span>Goes around ${esc(t.join(' and '))}${a.mins > 0 ? `, ${a.mins} min longer` : ''}</span></span>` : ''; }).join('');
@@ -271,7 +302,8 @@ function vHome() {
   return `<div class="two">${pl('home', 'Home')}${pl('work', 'Work')}</div>
   <button type="button" class="row" data-a="tab" data-t="status"><i>${ic('status')}</i><span><b>${!st ? 'Line status' : strike.length ? 'Strike action on ' + strike.length + (strike.length > 1 ? ' lines' : ' line') : bad.length ? bad.length + (bad.length > 1 ? ' lines' : ' line') + ' with problems' : 'Good service on all lines'}</b><small>${!st ? 'Not loaded yet' : bad.length ? esc(bad.map(s => s.name.replace(/ line$/, '')).join(', ')) : 'Tube, DLR, Overground, Elizabeth line, trams'}</small></span></button>
   ${S.trips.length ? `<p class="cap">Recent journeys<button type="button" data-a="forget">Clear</button></p>${S.trips.map((t, i) => `<button type="button" class="row" data-a="again" data-i="${i}"><i>${ic('clock')}</i><span><b>${esc(t.to.name)}</b><small>from ${esc(t.from.name)}</small></span></button>`).join('')}` : `<p class="cap">Try an example</p><button type="button" class="row" data-a="again" data-i="ex"><i>${ic('plan')}</i><span><b>${esc(EX.to.name)}</b><small>from ${esc(EX.from.name)}</small></span></button>`}
-  ${near.length ? `<p class="cap">Stations near you</p>${near.map(([d, s]) => `<button type="button" class="row" data-a="station" data-id="${s.id}"><i>${ic('tube')}</i><span><b>${esc(s.name)}</b><small><span class="dots">${s.lines.slice(0, 7).map(l => `<i style="background:${TUBE.lines[l].color}"></i>`).join('')}</span>${s.lines.length === 1 ? esc(TUBE.lines[s.lines[0]].name) : s.lines.length + ' lines'}</small></span><small>${Math.max(1, Math.round(d * 1.25 / 4.8 * 60))} min walk</small></button>`).join('')}` : S.pos ? '' : `<button type="button" class="row" data-a="me"><i>${ic('locate')}</i><span><b>Show stations near me</b><small>Uses your location, only while the app is open</small></span></button>`}`;
+  <button type="button" class="row" data-a="ask" data-k="pace"><i>${ic('walk')}</i><span><b>Your walking</b><small>${showPace(E.pace.kmh)}, ${paceFrom()}</small></span></button>
+  ${near.length ? `<p class="cap">Stations near you</p>${near.map(([d, s]) => `<button type="button" class="row" data-a="station" data-id="${s.id}"><i>${ic('tube')}</i><span><b>${esc(s.name)}</b><small><span class="dots">${s.lines.slice(0, 7).map(l => `<i style="background:${TUBE.lines[l].color}"></i>`).join('')}</span>${s.lines.length === 1 ? esc(TUBE.lines[s.lines[0]].name) : s.lines.length + ' lines'}</small></span><small>${Math.max(1, Math.round(d * 1.25 / E.pace.kmh * 60))} min walk</small></button>`).join('')}` : S.pos ? '' : `<button type="button" class="row" data-a="me"><i>${ic('locate')}</i><span><b>Show stations near me</b><small>Uses your location, only while the app is open</small></span></button>`}`;
 }
 const WHEN = () => S.whenMode === 'now' || !S.whenVal ? 'Leave now' : (S.whenMode === 'arr' ? 'Arrive ' : 'Leave ') + (S.whenVal.slice(0, 10) === E.uk(new Date()).date ? '' : S.whenVal.slice(8, 10) + '/' + S.whenVal.slice(5, 7) + ' ') + S.whenVal.slice(11);
 function vResults() {
@@ -290,7 +322,7 @@ function legRow(l, i, r) {
   return `<li class="leg ${T && T.route === r ? i === n ? 'now' : i < n ? 'past' : '' : ''}"><time>${time(l.dep)}</time><span class="rail ${l.mode === 'walk' ? 'dash' : ''}" style="background:${c}"></span><div class="what">
   <p class="lg"><span>${esc(l.from.name)}</span><span>${legCost(l.cost)}</span></p>
   <span class="pill" style="background:${c};color:${onto(c)}">${ic(l.mode)}${esc(l.lineName || MODE[l.mode])}</span>
-  <p>${l.towards ? 'Towards ' + esc(l.towards) + '. ' : ''}${l.platform ? esc(/^\w$/.test(l.platform) ? 'Stop ' + l.platform : l.platform) + '. ' : ''}${dur(l.mins)}${l.km ? ', ' + dist(l.km) : ''}${stops.length ? ', ' + stops.length + (stops.length > 1 ? ' stops' : ' stop') : ''}, to ${esc(l.to.name)}</p>
+  <p>${l.towards ? 'Towards ' + esc(l.towards) + '. ' : ''}${l.platform ? esc(/^\w$/.test(l.platform) ? 'Stop ' + l.platform : l.platform) + '. ' : ''}${dur(l.mins)}${l.km ? ', ' + dist(l.km) : ''}${l.mode === 'walk' && prefs.step > 0 ? ', ' + stepsIn(l.km) : ''}${stops.length ? ', ' + stops.length + (stops.length > 1 ? ' stops' : ' stop') : ''}, to ${esc(l.to.name)}</p>
   <p class="soft">${l.wait > 1 ? 'Allow ' + l.wait + ' min to change or wait. ' : ''}${esc(l.cost.note || '')}${l.note ? '. ' + esc(l.note) : ''}</p>
   ${l.extra || l.queue ? `<p class="busy">${ic(l.jam ? 'drive' : 'crowd')}<span>${l.jam ? 'Road delays' : l.queue ? 'Crowded platforms at ' + esc(l.crowd.name) : 'Crowds near ' + esc(l.crowd ? l.crowd.name : 'here')}: +${l.extra || l.queue} min</span></p>` : ''}${l.quieter ? '<p class="soft">Takes a quieter street than the shortest way.</p>' : ''}${l.tight ? '<p class="warn l2">' + ic('status') + '<span>Crowds could make you miss this train. Leave earlier if you can.</span></p>' : ''}
   ${l.level ? `<p class="warn l${l.level}">${ic('status')}<span style="-webkit-line-clamp:5">${esc(l.lineStatus ? (l.missed ? `Buses may not stop at ${l.missed}. ` : '') + (l.lineStatus.reason || l.lineStatus.text) : (l.alerts || [])[0] || (l.cancelled ? 'Cancelled' : 'You chose to avoid this line'))}</span></p>` : (l.alerts || []).length ? `<p class="soft">Notice: ${esc(l.alerts[0].slice(0, 220))}</p>` : ''}
@@ -298,9 +330,13 @@ function legRow(l, i, r) {
 }
 const legsList = r => `<ol class="legs" style="padding-top:16px">${r.legs.map((l, i) => legRow(l, i, r)).join('')}<li class="leg"><time>${time(r.arr)}</time><span></span><div class="what"><b>${esc(r.legs[r.legs.length - 1].to.name)}</b></div></li></ol>`;
 const PARTS = { time: 'Speed', price: 'Price', ease: 'Ease', reliable: 'Reliability' };
+function footNote(r) {
+  const w = r.legs.filter(l => l.mode === 'walk'), km = w.reduce((t, l) => t + l.km, 0), m = w.reduce((t, l) => t + l.mins, 0); if (!w.length) return '';
+  return `<button type="button" class="row foot1" data-a="ask" data-k="pace"><i>${ic('walk')}</i><span><b>${dist(km)} on foot, ${dur(m)}</b><small>${prefs.step > 0 ? stepsIn(km) + ', ' : ''}${showPace(E.pace.kmh)}${r.legs.some(l => !Nav.STREET.includes(l.mode)) ? ' plus time in stations' : ', ' + paceFrom()}</small></span></button>`;
+}
 function vRoute(r) {
   return `<div class="pad"><div class="head"><div><p class="figure">${dur(r.mins)}</p><p>${time(r.dep)} – ${time(r.arr)}</p></div><div style="text-align:right"><p class="figure" style="font-size:26px">${cost(r)}</p><p class="soft">${!r.cost ? '' : r.costKind === 'est' ? 'estimated' : r.costKind === 'live' ? 'TfL fare' : 'published fare'}</p></div></div>
-  ${chips(r)}${nextUp(r)}${aroundNote(r)}${crowdNote(r)}
+  ${chips(r)}${nextUp(r)}${aroundNote(r)}${crowdNote(r)}${footNote(r)}
   ${(r.crowds || []).length ? `<p class="levels"><span class="soft">${r.usual ? 'Usual crowds at that time' : 'Stations right now'}</span>${r.crowds.map(c => `<span><i class="c${c.b < .3 ? 0 : c.b < .55 ? 1 : c.b < .8 ? 2 : 3}"></i>${esc(c.name)}, ${Nav.label(c.b)}</span>`).join('')}</p>` : ''}
   ${r.level ? `<p class="note bad" style="margin-top:12px">${r.strike ? '<b>Strike action affects this route.</b> ' : ''}${esc(r.why[0])}</p>` : ''}
   ${r.parts ? `<details><summary><span>Rated ${r.rating.toFixed(1)} out of 10</span></summary><div class="meters">${Object.keys(PARTS).map(k => `<span>${PARTS[k]}</span><i><b style="width:${Math.max(3, r.parts[k] * 100)}%"></b></i>`).join('')}</div></details>` : ''}</div>${legsList(r)}`;
@@ -456,12 +492,13 @@ function startTrip(r) {
   S.follow = true; enter(); store.set('trip', S.trip); render(); drawRoute(r); if (guided() && S.pos && Date.now() - S.pos.at < 6e5 && E.km(S.pos, r.legs[0].from) < 3) centre(true); follow(); say(guided() ? guided().nav.steps[0].text : 'Starting your journey'); guide();
 }
 function follow() {
-  if (navigator.geolocation) S.watch = navigator.geolocation.watchPosition(p => { gotPos(p.coords); moved(); }, () => { if (S.trip && S.trip.gps) { S.trip.gps = false; render(); } }, { enableHighAccuracy: true, maximumAge: 5000 });
+  if (navigator.geolocation) S.watch = navigator.geolocation.watchPosition(p => { gotPos(p.coords); footsteps(); moved(); }, () => { if (S.trip && S.trip.gps) { S.trip.gps = false; render(); } }, { enableHighAccuracy: true, maximumAge: 5000 });
   if (navigator.wakeLock) navigator.wakeLock.request('screen').then(w => { S.lock = w; }).catch(() => {});
   clearInterval(S.timer); S.timer = setInterval(check, 60000); check();
   clearInterval(S.tick); S.tick = setInterval(tick, 10000); poll();
 }
 function stopTrip() {
+  endWalk();
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch);
   if (S.lock) S.lock.release().catch(() => {});
   clearInterval(S.timer); clearInterval(S.tick); vehLayer.clearLayers(); S.trip = null; S.watch = S.lock = null; store.set('trip', null); S.tab = 'plan'; S.to = S.from = null; render(); drawPins(); drawRoute(null); routeLayer.clearLayers();
@@ -486,7 +523,7 @@ async function quiet(mode, a, b) {
   if (mode === 'drive') return Live.drive(a, b, { roads: E.inLondon(a) || E.inLondon(b) ? await roadsNow() : [], when: new Date(), prefs });
   const all = await Live.ways(mode, a, b); if (mode !== 'walk' || all.length < 2) return all[0];
   const sp = await spotsFor(all.map(x => ({ mode: 'walk', from: a, to: b, path: x.path })), new Date(), 8).catch(() => []);
-  return all.map(x => [x.km / 4.8 * 60 + Nav.walkCrowd(x.path, x.km, sp).mins, x]).sort((x, y) => x[0] - y[0])[0][1];
+  return all.map(x => [x.km / E.pace.kmh * 60 + Nav.walkCrowd(x.path, x.km, sp).mins, x]).sort((x, y) => x[0] - y[0])[0][1];
 }
 function useWay(l, n) { l.nav = n; l.path = n.path; l.km = n.km; delete l.alts; }
 async function reroute(why) { // same destination, from where you are now
@@ -587,7 +624,7 @@ function step(n) {
   else if (n < 0 && T.on) { enter(); render(); poll(); }
   else move(n);
 }
-function move(n) { const T = S.trip; T.leg = Math.max(0, Math.min(T.route.legs.length, T.leg + n)); T.legAt = Date.now(); T.off = 0; enter(); store.set('trip', T); render(); poll(); if (T.route.legs[T.leg]) fit(T.route.legs[T.leg].path); if (guided()) { S.follow = true; say(guided().nav.steps[0].text); if (T.gps) centre(true); } if (n > 0 && !T.route.legs[T.leg]) say('You have arrived'); }
+function move(n) { endWalk(); const T = S.trip; T.leg = Math.max(0, Math.min(T.route.legs.length, T.leg + n)); T.legAt = Date.now(); T.off = 0; enter(); store.set('trip', T); render(); poll(); if (T.route.legs[T.leg]) fit(T.route.legs[T.leg].path); if (guided()) { S.follow = true; say(guided().nav.steps[0].text); if (T.gps) centre(true); } if (n > 0 && !T.route.legs[T.leg]) say('You have arrived'); }
 function moved() {
   const T = S.trip; if (!T) return;
   const first = !T.gps, l = T.route.legs[T.leg]; T.gps = true;
@@ -743,12 +780,13 @@ const ask = $('#ask');
 function options(k) {
   ask.dataset.k = k;
   ask.innerHTML = { when: () => `<h2>When are you going?</h2><div class="seg">${[['now', 'Leave now'], ['dep', 'Leave at'], ['arr', 'Arrive by']].map(([v, t]) => btn('when', t, 'x', `data-v="${v}" aria-pressed="${S.whenMode === v}"`)).join('')}</div>${S.whenMode === 'now' ? '' : `<input type="datetime-local" id="whenVal" aria-label="Date and time" style="width:100%;margin-top:12px" value="${esc(S.whenVal)}">`}`,
+    pace: paceSheet,
     sort: () => `<h2>Put first</h2>${[['fastest', 'Fastest', 'Shortest time door to door'], ['balanced', 'Balanced', 'A fair mix of time, price and ease'], ['cheapest', 'Cheapest', 'Lowest price'], ['easiest', 'Easiest', 'Fewest changes and least walking'], ['soonest', 'Leaves first', 'The next bus or train you can catch'], ['earliest', 'Arrives first', 'Gets there soonest, waiting included']].map(([v, t, d]) => btn('pri', `<span>${t}<small>${d}</small></span>`, 'pick', `data-p="${v}" aria-pressed="${prefs.priority === v}"`)).join('')}`,
     modes: () => `<h2>Ways to travel</h2>${Object.keys(E.DEFAULTS.modes).map(m => `<label class="check">${ic(m)}${{ cycle: 'My own bike', tube: 'Tube, DLR, Overground, tram', drive: 'My car' }[m] || MODE[m]}<input type="checkbox" id="m-${m}" data-m="${m}" ${prefs.modes[m] ? 'checked' : ''}></label>`).join('')}`,
-    filters: () => `<h2 tabindex="-1" autofocus>Filters</h2><div class="times"><label>Bus or train leaves after<input type="time" id="after" value="${S.after}"></label><label>Bus or train arrives before<input type="time" id="before" value="${S.before}"></label></div><label class="check"><span>Go around closed roads and jams<small>Drives and taxis in London</small></span><input type="checkbox" id="dodge" data-c="dodge" ${prefs.dodge ? 'checked' : ''}></label><label class="check"><span>Stay out of the Congestion Charge zone<small>Unless you start or finish inside it</small></span><input type="checkbox" id="noZone" data-c="noZone" ${prefs.noZone ? 'checked' : ''}></label>${rng('maxMins', 'Total time', 0, 300, 5, prefs.maxMins, OUT.maxMins(prefs.maxMins))}${rng('maxCost', 'Budget', 0, 150, 1, prefs.maxCost, OUT.maxCost(prefs.maxCost))}${rng('maxKm', 'Total distance', 0, 600, 5, prefs.maxKm, OUT.maxKm(prefs.maxKm))}${rng('maxWalk', 'Walking in a mixed route', .2, 5, .1, prefs.maxWalk, OUT.maxWalk(prefs.maxWalk))}${rng('maxChanges', 'Changes', 0, 4, 1, Math.min(4, prefs.maxChanges), OUT.maxChanges(prefs.maxChanges))}<label class="check">Step-free routes, live planning only<input type="checkbox" id="stepFree" data-c="stepFree" ${prefs.stepFree ? 'checked' : ''}></label>` }[k]() + `<div class="foot">${k === 'filters' ? btn('reset', 'Clear') : ''}${btn('done', 'Show routes', 'btn go')}</div>`;
+    filters: () => `<h2 tabindex="-1" autofocus>Filters</h2><div class="times"><label>Bus or train leaves after<input type="time" id="after" value="${S.after}"></label><label>Bus or train arrives before<input type="time" id="before" value="${S.before}"></label></div><label class="check"><span>Go around closed roads and jams<small>Drives and taxis in London</small></span><input type="checkbox" id="dodge" data-c="dodge" ${prefs.dodge ? 'checked' : ''}></label><label class="check"><span>Stay out of the Congestion Charge zone<small>Unless you start or finish inside it</small></span><input type="checkbox" id="noZone" data-c="noZone" ${prefs.noZone ? 'checked' : ''}></label>${rng('maxMins', 'Total time', 0, 300, 5, prefs.maxMins, OUT.maxMins(prefs.maxMins))}${rng('maxCost', 'Budget', 0, 150, 1, prefs.maxCost, OUT.maxCost(prefs.maxCost))}${rng('maxKm', 'Total distance', 0, 600, 5, prefs.maxKm, OUT.maxKm(prefs.maxKm))}${rng('maxWalk', 'Walking in a mixed route', .2, 5, .1, prefs.maxWalk, OUT.maxWalk(prefs.maxWalk))}${rng('maxChanges', 'Changes', 0, 4, 1, Math.min(4, prefs.maxChanges), OUT.maxChanges(prefs.maxChanges))}<label class="check">Step-free routes, live planning only<input type="checkbox" id="stepFree" data-c="stepFree" ${prefs.stepFree ? 'checked' : ''}></label>` }[k]() + `<div class="foot">${k === 'filters' ? btn('reset', 'Clear') : ''}${btn('done', k === 'pace' ? 'Done' : 'Show routes', 'btn go')}</div>`;
   if (!ask.open) { ask.was = JSON.stringify([S.whenMode, S.whenVal, S.after, S.before, prefs]); ask.showModal(); }
 }
-ask.addEventListener('close', () => { if (ask.was === JSON.stringify([S.whenMode, S.whenVal, S.after, S.before, prefs])) return; save(); if (!inCat(S.cat).length) S.cat = 'best'; rerank(); render(); plan(true).then(() => page() === 'results' && drawRoute(shown()[0])); });
+ask.addEventListener('close', () => { myPace(); if (ask.dataset.k === 'pace' && (page() !== 'results' && page() !== 'route' || S.trip)) { save(); render(); return; } if (ask.was === JSON.stringify([S.whenMode, S.whenVal, S.after, S.before, prefs])) return; save(); if (!inCat(S.cat).length) S.cat = 'best'; rerank(); render(); plan(true).then(() => { if (page() === 'results') drawRoute(shown()[0]); else if (page() === 'route') { S.sel = S.list.find(r => r.sig === S.sel.sig) || S.sel; render(); drawRoute(S.sel); } }); });
 ask.addEventListener('click', e => { if (e.target === ask) ask.close(); });
 
 // ---- Going somewhere ----
@@ -774,7 +812,7 @@ const act = {
   cat: d => { S.cat = d.c; render(); drawRoute(shown()[0]); loadDeps(); },
   refresh: () => { if (S.busy) return; S.arr = {}; loadStatus().then(() => plan(true)); S.busy = true; render(); },
   viastop: () => { S.build = { stops: [S.from, null, S.to], modes: ['best', 'best'] }; S.built = null; S.tab = 'build'; S.to = S.from = null; render(); drawPins(); drawRoute(null); openSearch('s1'); },
-  ask: d => options(d.k), done: () => ask.close(),
+  ask: d => options(d.k), unit: d => { prefs.mph = d.v === '1'; save(); options('pace'); }, nowalks: () => { store.set('walks', []); S.walk = null; myPace(); options('pace'); }, done: () => ask.close(),
   when: d => { S.whenMode = d.v; if (d.v !== 'now' && !S.whenVal) { const u = E.uk(new Date(Date.now() + 36e5)); S.whenVal = `${u.date}T${u.h}:${u.mi}`; } options('when'); },
   pri: d => { prefs.priority = d.p; ask.close(); },
   reset: () => { ['maxMins', 'maxCost', 'maxKm', 'maxWalk', 'maxChanges', 'stepFree', 'dodge', 'noZone'].forEach(k => { prefs[k] = E.DEFAULTS[k]; }); S.after = S.before = ''; save(); if (ask.open) options('filters'); else { rerank(); render(); drawRoute(shown()[0]); } },
@@ -796,7 +834,12 @@ document.addEventListener('change', e => {
   else if (t.id === 'after' || t.id === 'before') S[t.id] = t.value;
   else if (d.r) prefs[d.r] = d.r === 'maxChanges' && +t.value === 4 ? 9 : +t.value;
   else if (d.m) prefs.modes[d.m] = t.checked;
-  else if (d.c) { prefs[d.c] = t.checked; save(); }
+  else if (t.id === 'pace' || t.id === 'step') {
+    let v = +t.value || 0; if (t.id === 'pace' && prefs.mph) v *= 1.609;
+    const [lo, hi] = t.id === 'pace' ? [1.5, 9] : [25, 130];
+    if (v && (v < lo || v > hi)) { toast(t.id === 'pace' ? 'Enter a walking speed from 1.5 to 9 km/h (1 to 5.5 mph).' : 'Enter a step length from 25 to 130 cm.'); v = prefs[t.id] || 0; t.value = !v ? '' : t.id === 'pace' && prefs.mph ? (v / 1.609).toFixed(1) : v; }
+    prefs[t.id] = Math.round(v * 100) / 100; save(); myPace(); $('#uses').innerHTML = uses();
+  } else if (d.c) { prefs[d.c] = t.checked; save(); if (d.c === 'learn') { if (!t.checked) S.walk = null; myPace(); $('#uses').innerHTML = uses(); } }
   else if (d.n) { prefs[d.n] = Math.max(0, +t.value || 0); save(); }
   else if (d.bm) { S.build.modes[d.bm] = t.value; S.built = null; render(); drawRoute(null); }
 });
@@ -874,5 +917,5 @@ Promise.all(['data/tube.json', 'data/rail.json', 'data/thames.json'].map(u => fe
   if (navigator.permissions) navigator.permissions.query({ name: 'geolocation' }).then(p => { if (p.state === 'granted' && page() === 'home') showMe(); }).catch(() => {});
   if (await loadStatus()) { if (page() === 'home' && box.hidden) render(); else if (page() === 'results') plan(true); }
 }).catch(() => { view.innerHTML = '<p class="pad">The saved station data did not load. Reload the page to try again.</p>'; });
-window.Wayfare = { S, drawRoads, roadsNow, jams: () => jams, prefs, guided, crush, tick, poll, locateMe, startTrip, replan, check, moved, gotPos, goTo, snap, page };
+window.Wayfare = { fix: c => { gotPos(c); footsteps(); }, myPace, endWalk, S, drawRoads, roadsNow, jams: () => jams, prefs, guided, crush, tick, poll, locateMe, startTrip, replan, check, moved, gotPos, goTo, snap, page };
 }
